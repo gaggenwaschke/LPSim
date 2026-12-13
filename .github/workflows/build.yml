@@ -13,7 +13,7 @@ jobs:
       image: yibo123/lpsim:cuda12.4
       options: --user root
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install CMake
         run: apt-get update -qq && apt-get install -y -qq cmake
