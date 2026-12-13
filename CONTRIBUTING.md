@@ -16,15 +16,22 @@ docker run --gpus all --rm lpsim ./build/lpsim
 The Dockerfile is a multi-stage Ubuntu 26.04 / CUDA 13.5.1 / Qt6 image that
 builds Boost and Pandana (libchrouting) from source.
 
+For Python tools and tests, install development dependencies on the host:
+
+```bash
+python3 -m pip install -e ".[dev,tools]"
+```
+
 ## Development Workflow
 
 1. Create a feature branch from `multi-gpu-multimode`
 2. Make changes and update the relevant docs (`README.md`, `CONTRIBUTING.md`,
    `docs/gpu-builds.md`)
 3. Verify the build passes with `docker build -t lpsim .`
-4. Test GPU simulation changes with the bundled `sf_bay_area` network
-5. Push and create a PR against `multi-gpu-multimode`
-6. CI will verify compilation automatically
+4. Run the Python test suite on the host
+5. Test GPU simulation changes with the bundled `sf_bay_area` network
+6. Push and create a PR against `multi-gpu-multimode`
+7. CI will verify compilation automatically
 
 ## Code Style
 

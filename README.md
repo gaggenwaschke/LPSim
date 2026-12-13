@@ -56,6 +56,12 @@ python3 viz/server.py --network data/networks/sf_bay_area
 # Open http://localhost:8080
 ```
 
+## Development and Tests
+
+```bash
+python3 -m pip install -e ".[dev,tools]"
+```
+
 ## Generate a Custom OpenStreetMap Network
 
 With Python 3.9 or newer, install the optional network-generation dependencies,
