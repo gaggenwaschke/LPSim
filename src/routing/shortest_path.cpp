@@ -224,7 +224,7 @@ std::vector<float> B18TrafficSP::read_dep_times(
 }
 
 void const B18TrafficSP::edgePreprocessingForRouting(
-  std::vector<std::vector<long>>& edges_routing,
+  std::vector<std::vector<int>>& edges_routing,
   std::vector<std::vector<double>> & edge_weights_routing,
   const std::shared_ptr<abm::Graph>& street_graph) {
   edges_routing.clear();
@@ -238,7 +238,7 @@ void const B18TrafficSP::edgePreprocessingForRouting(
     auto nodes = one_edge.first;
     auto nodeFrom = std::get<0>(nodes);
     auto nodeTo = std::get<1>(nodes);
-    std::vector<long> edge_nodes = {nodeFrom, nodeTo};
+    std::vector<int> edge_nodes = {static_cast<int>(nodeFrom), static_cast<int>(nodeTo)};
     edges_routing.emplace_back(edge_nodes);
 
     // build weight vector
@@ -381,7 +381,7 @@ std::vector<personPath> B18TrafficSP::RoutingWrapper (
     << "(" << currentBatchEndTimeSecs / 60 << " in minutes)" << std::flush;
   std::cout << ". Trips in this time range: " << filtered_od_pairs_sources_.size() << "/" << dep_times.size() << std::endl;
 
-  std::vector<std::vector<long>> edges_routing;
+  std::vector<std::vector<int>> edges_routing;
   std::vector<std::vector<double>> edge_weights_routing;
   B18TrafficSP::edgePreprocessingForRouting(edges_routing, edge_weights_routing, street_graph);
 
@@ -391,7 +391,9 @@ std::vector<personPath> B18TrafficSP::RoutingWrapper (
    std::unique_ptr<MTC::accessibility::Accessibility> graph_ch(
     new MTC::accessibility::Accessibility((int) street_graph->vertices_data_.size(),
     edges_routing, edge_weights_routing, false));
-  std::vector<std::vector<abm::graph::edge_id_t> > paths_ch = graph_ch->Routes(filtered_od_pairs_sources_, filtered_od_pairs_targets_, 0);
+  std::vector<int> sources_int(filtered_od_pairs_sources_.begin(), filtered_od_pairs_sources_.end());
+  std::vector<int> targets_int(filtered_od_pairs_targets_.begin(), filtered_od_pairs_targets_.end());
+  std::vector<std::vector<abm::graph::edge_id_t> > paths_ch = graph_ch->Routes(sources_int, targets_int, 0);
   routingCH.stopAndEndBenchmark();
 
   std::cout << "# of paths = " << paths_ch.size() << std::endl;

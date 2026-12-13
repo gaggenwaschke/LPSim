@@ -24,8 +24,8 @@ ARG LPSIM_ARCH_FLAGS=""
 # Header-only Boost used by LPSim (boost::geometry / boost::graph; no link deps).
 # Headers are always extracted to /usr/local/boost regardless of version.
 ARG LPSIM_BOOST_VERSION=1.93.0
-# Pandana commit that provides libchrouting (CH routing) used by LPSim.
-ARG LPSIM_PANDANA_COMMIT=9bcebd63848b75b35b2196fc1aacfce24f180bbc
+# Pandana commit for libchrouting (CH routing) used by LPSim (v0.8.1).
+ARG LPSIM_PANDANA_COMMIT=f0cf410560f5491c4d204dc4ce272fc15a9ec587
 
 RUN apt-get update -qq && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
@@ -52,9 +52,9 @@ RUN wget -q "https://codeload.github.com/UDST/pandana/tar.gz/${LPSIM_PANDANA_COM
     mv "/usr/include/pandana-${LPSIM_PANDANA_COMMIT}" /usr/include/pandana && \
     rm -f /tmp/pandana.tar.gz && \
     cd /usr/include/pandana && \
-    g++ -shared -fPIC -fopenmp -std=c++11 \
+    g++ -shared -fPIC -fopenmp -std=c++17 \
         ${LPSIM_CXXFLAGS} ${LPSIM_ARCH_FLAGS} \
-        -I src -I src/contraction_hierarchies/src \
+        -I . -I src -I src/contraction_hierarchies/src \
         src/accessibility.cpp \
         src/graphalg.cpp \
         src/contraction_hierarchies/src/libch.cpp \

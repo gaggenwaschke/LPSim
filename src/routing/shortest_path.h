@@ -69,7 +69,7 @@ class B18TrafficSP {
     const std::shared_ptr<abm::Graph>& street_graph);
 
   static const void edgePreprocessingForRouting(
-  std::vector<std::vector<long>>& edges_routing,
+  std::vector<std::vector<int>>& edges_routing,
   std::vector<std::vector<double>> & edge_weights_routing,
   const std::shared_ptr<abm::Graph>& street_graph);
 
