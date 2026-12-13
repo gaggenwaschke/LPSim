@@ -59,7 +59,6 @@ inline QRandomGenerator &lpsimRng() {
 #include <boost/geometry/geometries/polygon.hpp>
 #include <boost/geometry/geometries/register/point.hpp>
 #include <boost/geometry/geometries/register/ring.hpp>
-#include <boost/geometry/multi/multi.hpp>
 #endif
 #if defined(_WIN32) || defined(__CYGWIN__)
 #include <windows.h>

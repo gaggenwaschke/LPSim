@@ -71,7 +71,7 @@ include_directories(
     ${CMAKE_SOURCE_DIR}/src/io/RoadGraph
     ${CMAKE_SOURCE_DIR}/src/misctools
     ${PANDANA_INCLUDE}
-    /usr/local/boost_1_59_0
+    /usr/local/boost_root
     /usr/include
 )
 

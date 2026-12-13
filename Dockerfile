@@ -22,7 +22,8 @@ ARG LPSIM_CXXFLAGS="-w"
 # Host architecture flags, e.g. -march=native or -march=haswell.
 ARG LPSIM_ARCH_FLAGS=""
 # Header-only Boost used by LPSim (boost::geometry / boost::graph; no link deps).
-ARG LPSIM_BOOST_VERSION=1.59.0
+# Headers are always extracted to /usr/local/boost regardless of version.
+ARG LPSIM_BOOST_VERSION=1.93.0
 # Pandana commit that provides libchrouting (CH routing) used by LPSim.
 ARG LPSIM_PANDANA_COMMIT=9bcebd63848b75b35b2196fc1aacfce24f180bbc
 
@@ -34,11 +35,13 @@ RUN apt-get update -qq && \
         wget ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
-# Boost headers only (LPSim includes them from /usr/local/boost_1_59_0).
+# Boost headers only (LPSim includes them from /usr/local/boost_root).
 RUN BOOST_U="$(echo "${LPSIM_BOOST_VERSION}" | tr . _)" && \
     wget -q "https://archives.boost.io/release/${LPSIM_BOOST_VERSION}/source/boost_${BOOST_U}.tar.bz2" && \
     tar -xjf "boost_${BOOST_U}.tar.bz2" -C /usr/local "boost_${BOOST_U}/boost" && \
-    rm -f "boost_${BOOST_U}.tar.bz2"
+    mv "/usr/local/boost_${BOOST_U}" /usr/local/boost_root && \
+    rm -f "boost_${BOOST_U}.tar.bz2" && \
+    test -f /usr/local/boost_root/boost/geometry/geometry.hpp
 
 # Pandana contraction-hierarchy routing library (libchrouting).
 # The repo ships no prebuilt libchrouting; compile the three C++ sources that
