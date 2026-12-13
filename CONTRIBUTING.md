@@ -16,7 +16,8 @@ docker run --gpus all --rm lpsim ./build/lpsim
 The Dockerfile is a multi-stage Ubuntu 26.04 / CUDA 13.5.1 / Qt6 image that
 builds Boost and Pandana (libchrouting) from source.
 
-For Python tools and tests, install development dependencies on the host:
+For Python tools and tests (Python 3.10 or newer), install development
+dependencies on the host:
 
 ```bash
 python3 -m pip install -e ".[dev,tools]"

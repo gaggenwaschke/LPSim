@@ -58,13 +58,15 @@ python3 viz/server.py --network data/networks/sf_bay_area
 
 ## Development and Tests
 
+Python 3.10 or newer is required for the tools, RL environment, and tests.
+
 ```bash
 python3 -m pip install -e ".[dev,tools]"
 ```
 
 ## Generate a Custom OpenStreetMap Network
 
-With Python 3.9 or newer, install the optional network-generation dependencies,
+With Python 3.10 or newer, install the optional network-generation dependencies,
 then export a place directly to LPSim's current CSV schema:
 
 ```bash
