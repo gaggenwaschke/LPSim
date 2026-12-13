@@ -50,7 +50,7 @@ void B18TrafficOD::sampleDistribution(int numberToSample,
 
   for (int nSam = 0; nSam < numberToSample; nSam++) {
     // find amplitude
-    float randAmpl = (((float)qrand()) / RAND_MAX) *
+    float randAmpl = lpsimRng().generateDouble() *
                      maxAccValue; //sample in the acc
     int aN;
     bool found = true;
@@ -143,7 +143,7 @@ void B18TrafficOD::randomVehicle(int p, B18TrafficVehicle &vehicle,
   vehicle.end_intersection = tgtvertex;
   vehicle.time_departure = startTimeH;// * 3600.0f; //seconds
   // Status
-  qsrand(p);
+  lpsimRng().seed(p);
   
   vehicle.a = simParameters.a;
   vehicle.b = simParameters.b;
@@ -211,7 +211,7 @@ void B18TrafficOD::createRandomPeople(
     printf(">> generateTrafficVehicleJob\n");
   }
 
-  QTime timer;
+  QElapsedTimer timer;
   //////////////////////////////////
   // 1. Generate PEOPLE
   timer.start();
@@ -221,7 +221,7 @@ void B18TrafficOD::createRandomPeople(
                      people_dist_file);
 
   if (PERSON_DEBUG) {
-    printf(">> >> People %d sampled in %d ms\n", numberPerGen, timer.elapsed());
+    printf(">> >> People %d sampled in %d ms\n", numberPerGen, (int)timer.elapsed());
   }
 
   //////////////////////////////////
@@ -233,13 +233,13 @@ void B18TrafficOD::createRandomPeople(
                      job_dist_file);
 
   if (PERSON_DEBUG) {
-    printf(">> >> Job %d sampled in %d ms\n", numberPerGen, timer.elapsed());
+    printf(">> >> Job %d sampled in %d ms\n", numberPerGen, (int)timer.elapsed());
   }
 
   // 3. Generate PEOPLE TRAFFIC
   timer.restart();
   trafficVehicleVec.resize(numberPerGen);
-  qsrand(6541799621);
+  lpsimRng().seed(6541799621);
 
   float midTime = (startTimeH + endTimeH) / 2.0f;
 
@@ -252,7 +252,7 @@ void B18TrafficOD::createRandomPeople(
 
   if (PERSON_DEBUG) {
     printf(">> >> PeopleTraffic %d generated in %d ms\n", numberPerGen,
-           timer.elapsed());
+           (int)timer.elapsed());
   }
 
   if (PERSON_DEBUG) {
@@ -346,7 +346,7 @@ void B18TrafficOD::loadB18TrafficPeople(
     RoadGraph::roadBGLGraph_BI &roadGraph, const int limitNumPeople, const bool addRandomPeople) {
 
   trafficVehicleVec.clear();
-  QTime timer;
+  QElapsedTimer timer;
   timer.start();
 
   if (RoadGraphB2018::demandB2018.size() == 0) {
@@ -488,7 +488,7 @@ void B18TrafficOD::loadB18TrafficPeopleSP(
     const int limitNumPeople, const bool addRandomPeople, const std::vector<float> dep_times) {
 
   trafficVehicleVec.clear();
-  QTime timer;
+  QElapsedTimer timer;
   timer.start();
 
   //printf("demandB2018 size = %d\n", RoadGraphB2018::demandB2018.size());

@@ -4,21 +4,27 @@ LPSim welcomes contributions in GPU optimization, traffic modeling, RL integrati
 
 ## Quick Start
 
+Requirements: Docker with the NVIDIA Container Toolkit and an NVIDIA driver that
+supports the CUDA 13.x runtime (driver 580 or newer).
+
 ```bash
-docker pull yibo123/lpsim:cuda12.4
 git clone git@github.com:Xuan-1998/LPSim.git && cd LPSim
-docker run -it --rm --gpus all -v "$PWD":/lpsim -w /lpsim yibo123/lpsim:cuda12.4 bash
-qmake LivingCity/LivingCity.pro && make -j
-cd LivingCity && ./LivingCity
+docker build -t lpsim .
+docker run --gpus all --rm lpsim ./build/lpsim
 ```
+
+The Dockerfile is a multi-stage Ubuntu 26.04 / CUDA 13.5.1 / Qt6 image that
+builds Boost and Pandana (libchrouting) from source.
 
 ## Development Workflow
 
-1. Create a feature branch: `git checkout -b feature/your-feature`
-2. Make changes, verify build passes in the Docker container
-3. Test with the bundled `sf_bay_area` network (5K synthetic trips)
-4. Push and create a PR against `multi-gpu-multimode`
-5. CI will verify compilation automatically
+1. Create a feature branch from `multi-gpu-multimode`
+2. Make changes and update the relevant docs (`README.md`, `CONTRIBUTING.md`,
+   `docs/gpu-builds.md`)
+3. Verify the build passes with `docker build -t lpsim .`
+4. Test GPU simulation changes with the bundled `sf_bay_area` network
+5. Push and create a PR against `multi-gpu-multimode`
+6. CI will verify compilation automatically
 
 ## Code Style
 
@@ -40,10 +46,10 @@ compilation on CPU-only runners. For full end-to-end testing:
 
 ```bash
 # Generate test demand
-python tools/generate_demand.py --network LivingCity/data/networks/sf_bay_area --num-trips 1000
+python3 tools/generate_demand.py --network data/networks/sf_bay_area --num-trips 1000
 
 # Run simulation (requires GPU)
-cd LivingCity && ./LivingCity
+docker run --gpus all --rm lpsim ./build/lpsim
 ```
 
 ## Reporting Issues

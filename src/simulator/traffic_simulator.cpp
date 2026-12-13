@@ -255,7 +255,7 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
   laneMapCreation.stopAndEndBenchmark();
 
 
-  QTime pathTimer;
+  QElapsedTimer pathTimer;
   pathTimer.start();
 
   int weigthMode;
@@ -376,7 +376,7 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
       currentTime = startTimeSecs;
     }
 
-    QTime timer;
+    QElapsedTimer timer;
     //G::global()["cuda_render_displaylist_staticRoadsBuildings"] = 1;//display list
     timer.start();
     // Reset people to inactive.
@@ -514,7 +514,7 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
 
           int timeH = currentTime / 3600.0f;
           int timeM = (currentTime - timeH * 3600.0f) / 60.0f;
-          timeT.sprintf("%d:%02d", timeH, timeM);
+          timeT = QString::asprintf("%d:%02d", timeH, timeM);
           clientMain->ui.b18TimeLCD->display(timeT);
 
           QApplication::processEvents();
@@ -540,7 +540,7 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
     avgTravelTime = (totalNumSteps * deltaTime) / (trafficVehicleVec.size() * 60.0f); //in min
     printf("Total num steps %.1f Avg %.2f min Avg CO %.2f\nSimulation time = %d ms\n",
             totalNumSteps, avgTravelTime, totalCO / trafficVehicleVec.size(),
-            timer.elapsed());
+            (int)timer.elapsed());
 
     Benchmarker fileOutput("File_output", true);
     fileOutput.startMeasuring();
@@ -1282,7 +1282,7 @@ void simulateOnePersonCPU(
   trafficVehicleVec[p].color = p << 8;
   //if (clientMain->ui.b18RenderSimulationCheckBox->isChecked()) {
   //if(G::global().getInt("cuda_carInfoRendering_type")==0){
-  //qsrand(p);
+  //lpsimRng().seed(p);
 
   /*}
   if(G::global().getInt("cuda_carInfoRendering_type")==1){
@@ -1331,7 +1331,7 @@ void simulateOnePersonCPU(
           if (x > 0.4f) { //just after 40% of the road
             float probabiltyMandatoryState = 2.2 - exp((x - 1) * (x - 1));
 
-            if (((float)qrand() / RAND_MAX) < probabiltyMandatoryState) {
+            if (lpsimRng().generateDouble() < probabiltyMandatoryState) {
               trafficVehicleVec[p].LC_stateofLaneChanging = 1;
             }
           }
@@ -1354,7 +1354,7 @@ void simulateOnePersonCPU(
                              trafficVehicleVec[p].edgeNumLanes - 1; //at least one lane
 
             if (leftLane == true && rightLane == true) {
-              if (qrand() % 2 == 0) {
+              if (lpsimRng().generate() % 2 == 0) {
                 leftLane = false;
               } else {
                 rightLane = false;
@@ -1490,7 +1490,7 @@ void simulateOnePersonCPU(
 
             // choose lane (if necessary)
             if (leftLane == true && rightLane == true) {
-              if (qrand() % 2 == 0) {
+              if (lpsimRng().generate() % 2 == 0) {
                 leftLane = false;
               } else {
                 rightLane = false;
@@ -1851,7 +1851,7 @@ void B18TrafficSimulator::simulateInCPU_MultiPass(int numOfPasses,
       printf("Num edges %d\n", boost::num_edges(simRoadGraph->myRoadGraph_BI));
     }
 
-    QTime pathTimer;
+    QElapsedTimer pathTimer;
     pathTimer.start();
 
     if (useJohnsonRouting) {
@@ -1866,7 +1866,7 @@ void B18TrafficSimulator::simulateInCPU_MultiPass(int numOfPasses,
                                              peoplePathSampling[nP]);
     }
 
-    printf("***Routing computation time %d\n", pathTimer.elapsed());
+    printf("***Routing computation time %d\n", (int)pathTimer.elapsed());
     // run simulation
     printf("***Start simulateInCPU \n");
     simulateInCPU(startTimeH, endTimeH);
@@ -1940,7 +1940,7 @@ void B18TrafficSimulator::simulateInCPU(float startTimeH, float endTimeH) {
          currentTime / 3600.0f);
   //}
 
-  QTime timer;
+  QElapsedTimer timer;
   timer.start();
   bool readFirstMap = true;
   uint mapToReadShift;
@@ -2079,7 +2079,7 @@ void B18TrafficSimulator::simulateInCPU(float startTimeH, float endTimeH) {
         QString timeT;
         int timeH = currentTime / 3600.0f;
         int timeM = (currentTime - timeH * 3600.0f) / 60.0f;
-        timeT.sprintf("%d:%02d", timeH, timeM);
+        timeT = QString::asprintf("%d:%02d", timeH, timeM);
         //clientMain->ui.timeLCD->display(timeT);
         //printf("About to render\n");
         clientMain->glWidget3D->updateGL();
@@ -2096,7 +2096,7 @@ void B18TrafficSimulator::simulateInCPU(float startTimeH, float endTimeH) {
   }
 
   if (DEBUG_SIMULATOR) {
-    printf("<<End Simulation (count %d) TIME: %d ms.\n", count, timer.elapsed());
+    printf("<<End Simulation (count %d) TIME: %d ms.\n", count, (int)timer.elapsed());
   }
 
   {
@@ -2112,7 +2112,7 @@ void B18TrafficSimulator::simulateInCPU(float startTimeH, float endTimeH) {
     avgTravelTime = (totalNumSteps) / (trafficVehicleVec.size() * 60.0f); //in min
     printf("(Count %d) Total num steps %u Avg %f min Avg CO %f. Calculated in %d ms\n",
            count, totalNumSteps, avgTravelTime, totalCO / trafficVehicleVec.size(),
-           timer.elapsed());
+           (int)timer.elapsed());
   }
 
   //clientMain->glWidget3D->updateGL();

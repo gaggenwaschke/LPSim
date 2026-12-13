@@ -39,7 +39,7 @@ void B18TrafficJohnson::generateRoutes(
   }
 
   printf(">> generatePathRoutes\n");
-  QTime timer;
+  QElapsedTimer timer;
   timer.start();
   
   uint currIndexPath = 0;
@@ -160,13 +160,13 @@ void B18TrafficJohnson::generateRoutes(
   }
   #endif
   
-  printf("Create Johnson numVertex %d Time %d ms\n", numVertex, timer.elapsed());
+  printf("Create Johnson numVertex %d Time %d ms\n", numVertex, (int)timer.elapsed());
 
   ////////////////////////
   // Create routes
   uint noAccesible = 0;
   uint sameSrcDst = 0;
-  QTime timer2;
+  QElapsedTimer timer2;
   timer2.start();
   const int kMaxNumPath = 250;
 
@@ -180,7 +180,7 @@ void B18TrafficJohnson::generateRoutes(
     ////////////////////////////////////////////////////////////////////////////////////////////
     // Some people do not change route.
     if (sample != 1.0f) {
-      if (sample > (((float) qrand()) / RAND_MAX)) { // not recalculate
+      if (sample > lpsimRng().generateDouble()) { // not recalculate
         printf("Person %d does not change route\n", p);
         // Copy route directly
         uint oldIndex = trafficPersonVec[p].indexPathInit;

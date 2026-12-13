@@ -21,18 +21,22 @@ GPU-accelerated, multi-GPU simulator for large-scale network flow and agent-base
 
 ## Quick Start
 
-```bash
-# Clone and build
-git clone https://github.com/Xuan-1998/LPSim.git && cd LPSim
-docker run -it --rm --gpus all -v "$PWD":/lpsim -w /lpsim yibo123/lpsim:cuda12.4 bash
+Requires Docker with the NVIDIA Container Toolkit and an NVIDIA driver that
+supports the CUDA 13.x runtime (driver 580 or newer).
 
-# Inside container:
-apt-get install -y cmake
-mkdir build && cd build
-cmake .. -DCMAKE_CUDA_ARCHITECTURES=80
-make -j
-cd .. && build/lpsim
+```bash
+# Clone and build the self-contained GPU image
+git clone https://github.com/Xuan-1998/LPSim.git && cd LPSim
+docker build -t lpsim .
+
+# Run the default simulation
+docker run --gpus all --rm lpsim ./build/lpsim
 ```
+
+The multi-stage Dockerfile is based on Ubuntu 26.04 with CUDA 13.5.1, Qt6,
+and Boost/Pandana built from source. Override `LPSIM_CUDA_ARCHITECTURES` to
+target specific GPUs (for example `"90-real;90-virtual"`), and use
+`LPSIM_ARCH_FLAGS` / `LPSIM_CXXFLAGS` for host tuning.
 
 ### GPU architecture compatibility
 

@@ -542,9 +542,14 @@ void b18InitCUDA(
       // trafficVehicleVec.data() returns a pointer to the memory of the data of the struct object
       // struct supports plain assignment
       for(int j = 0; j < size_gpu_part[i]/sizeof(LC::B18TrafficVehicle); j++){
-        trafficVehicleVec_d_gpus[i][j] = trafficVehicleVec[i * num_people_gpu + j]; 
+        trafficVehicleVec_d_gpus[i][j] = trafficVehicleVec[i * num_people_gpu + j];
       }
+#if CUDART_VERSION >= 13000
+      gpuErrchk(cudaMemPrefetchAsync(trafficVehicleVec_d_gpus[i], size_gpu_part[i],
+                                     cudaMemLocation{cudaMemLocationTypeDevice, i}, 0, streams[i]));
+#else
       gpuErrchk(cudaMemPrefetchAsync(trafficVehicleVec_d_gpus[i], size_gpu_part[i], i, streams[i]));
+#endif
     }
   }
   { 
@@ -664,9 +669,14 @@ void b18updateStructuresCUDA(std::vector<LC::B18TrafficVehicle>& trafficVehicleV
     
     gpuErrchk(cudaMallocManaged(&trafficVehicleVec_d_gpus[i], size_gpu_part[i]));
     for(int j = 0; j < size_gpu_part[i]/sizeof(LC::B18TrafficVehicle); j++){
-        trafficVehicleVec_d_gpus[i][j] = trafficVehicleVec[i * num_people_gpu + j]; 
-    }  
+        trafficVehicleVec_d_gpus[i][j] = trafficVehicleVec[i * num_people_gpu + j];
+    }
+#if CUDART_VERSION >= 13000
+    gpuErrchk(cudaMemPrefetchAsync(trafficVehicleVec_d_gpus[i], size_gpu_part[i],
+                                   cudaMemLocation{cudaMemLocationTypeDevice, i}, 0, streams[i]));
+#else
     gpuErrchk(cudaMemPrefetchAsync(trafficVehicleVec_d_gpus[i], size_gpu_part[i], i, streams[i]));
+#endif
   }
   printMemoryUsage();
 }

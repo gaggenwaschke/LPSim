@@ -198,7 +198,7 @@ void RoadGraph::fillInOutNumForEdges() {
   QVector2D referenceVector(0, 1);
   float angleRef = atan2(referenceVector.y(), referenceVector.x());
   QVector2D p0, p1;
-  QTime timer;
+  QElapsedTimer timer;
   timer.start();
 
   for (boost::tie(vi, vend) = boost::vertices(myRoadGraph_BI); vi != vend; ++vi) {
@@ -293,7 +293,7 @@ void RoadGraph::fillInOutNumForEdges() {
 
   }
 
-  printf("<<fillInOutNumForEdges in %d ms\n", timer.elapsed());
+  printf("<<fillInOutNumForEdges in %d ms\n", (int)timer.elapsed());
 }//
 
 

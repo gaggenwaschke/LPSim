@@ -106,7 +106,7 @@ void RoadGraphB2018::loadB2018RoadGraph(RoadGraph &inRoadGraph, QString networkP
   }
 
   QTextStream stream(&baseFile); // Set the stream to read from myFile
-  QTime timer;
+  QElapsedTimer timer;
   timer.start();
   QVector2D minBox(FLT_MAX, FLT_MAX);
   QVector2D maxBox(-FLT_MAX, -FLT_MAX);
@@ -130,7 +130,7 @@ void RoadGraphB2018::loadB2018RoadGraph(RoadGraph &inRoadGraph, QString networkP
   uint64_t autoIndex = 0;
   while (!stream.atEnd()) {
     line = stream.readLine();
-    QStringList fields = line.split(',', QString::SkipEmptyParts);
+    QStringList fields = line.split(',', Qt::SkipEmptyParts);
 
     if (indexX >= fields.size() || indexY >= fields.size()) {
       qDebug() << "ERROR line " << line << " --> SKIP";
@@ -240,7 +240,7 @@ void RoadGraphB2018::loadB2018RoadGraph(RoadGraph &inRoadGraph, QString networkP
 
   while (!streamL.atEnd()) {
     line = streamL.readLine();
-    QStringList fields = line.split(',', QString::SkipEmptyParts);
+    QStringList fields = line.split(',', Qt::SkipEmptyParts);
 
     if (fields.size() < 3) {
       qDebug() << "ERROR line " << line << " --> SKIP";
@@ -326,7 +326,7 @@ void RoadGraphB2018::loadB2018RoadGraph(RoadGraph &inRoadGraph, QString networkP
 
   while (!streamD.atEnd()) {
     line = streamD.readLine();
-    QStringList fields = line.split(',', QString::SkipEmptyParts);
+    QStringList fields = line.split(',', Qt::SkipEmptyParts);
 
     if (fields.size() < 4) {
       qDebug() << "ERROR line " << line << " --> SKIP";

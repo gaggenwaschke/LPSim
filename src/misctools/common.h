@@ -43,8 +43,16 @@
 #include <QVector2D>
 #include <QVector3D>
 #include <QMatrix4x4>
-#include <QTime>
+#include <QElapsedTimer>
+#include <QRandomGenerator>
 #include <QCoreApplication>
+
+// Seedable RNG. Qt 6 forbids reseeding QRandomGenerator::global() (aborts),
+// so keep our own instance for deterministic runs.
+inline QRandomGenerator &lpsimRng() {
+    static QRandomGenerator rng;
+    return rng;
+}
 #ifndef Q_MOC_RUN
 #include <boost/geometry/geometry.hpp>
 #include <boost/geometry/geometries/point_xy.hpp>

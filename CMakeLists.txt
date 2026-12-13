@@ -56,8 +56,8 @@ find_package(OpenMP REQUIRED)
 find_library(CHROUTING_LIB chrouting PATHS /usr/include/pandana/src /usr/local/lib)
 find_path(PANDANA_INCLUDE pandana PATHS /usr/include)
 
-# Qt5 (optional, for legacy compatibility)
-find_package(Qt5 COMPONENTS Core Gui QUIET)
+# Qt6 (Core for QSettings/QCoreApplication, Gui for QVector3D/QMatrix4x4)
+find_package(Qt6 COMPONENTS Core Gui REQUIRED)
 
 # Include paths
 include_directories(
@@ -111,10 +111,8 @@ if(OpenCV_FOUND)
     target_link_libraries(lpsim PRIVATE ${OpenCV_LIBS})
 endif()
 
-if(Qt5_FOUND)
-    target_link_libraries(lpsim PRIVATE Qt5::Core Qt5::Gui)
-    target_compile_definitions(lpsim PRIVATE QT_CORE_LIB QT_GUI_LIB)
-endif()
+target_link_libraries(lpsim PRIVATE Qt6::Core Qt6::Gui)
+target_compile_definitions(lpsim PRIVATE QT_CORE_LIB QT_GUI_LIB)
 
 # CUDA-specific flags
 target_compile_options(lpsim PRIVATE

@@ -32,7 +32,7 @@ cmake -S . -B build \
 cmake --build build -j
 ```
 
-The tracked Dockerfile uses CUDA 12.9.1 and the portable-native profile by
+The tracked Dockerfile uses CUDA 13.5.1 and the portable-native profile by
 default. A smaller GPU-specific image can override the same setting:
 
 ```bash
@@ -44,6 +44,10 @@ docker build -t lpsim:h100 \
 Native `sm_100` compilation requires CUDA 12.8 or newer. Architecture-specific
 targets such as `sm_100a` are intentionally not enabled because their cubins do
 not run on every compute-capability 10.0 GPU.
+
+CUDA 13.x drops offline compilation for compute capability below 7.5
+(Maxwell/Pascal/Volta) and requires host driver 580 or newer at runtime. LPSim's
+default targets (`sm_80` and newer) are unaffected.
 
 ## Inspect a build
 

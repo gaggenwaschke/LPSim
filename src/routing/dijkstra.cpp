@@ -208,7 +208,7 @@ void B18TrafficDijstra::generateRoutesMulti(
       printf(">> generateRoutesMulti\n");
     }
 
-    QTime timer;
+    QElapsedTimer timer;
     timer.start();
     RoadGraph::roadGraphEdgeIter_BI ei, eiEnd;
 
@@ -268,7 +268,7 @@ void B18TrafficDijstra::generateRoutesMulti(
 
       // Some people do not change route.
       if (sample != 1.0f) {
-        if (sample > (((float)qrand()) / RAND_MAX)) { // not recalculate
+        if (sample > lpsimRng().generateDouble()) { // not recalculate
           // Copy route directly
           uint oldIndex = trafficPersonVec[p].indexPathInit;
           trafficPersonVec[p].indexPathInit = currIndexPath;
@@ -307,14 +307,14 @@ void B18TrafficDijstra::generateRoutesMulti(
       ++i;
 
       if ((trafficPersonVec.size() > 100) && ((proccP % int(trafficPersonVec.size()/100) == 0))) {
-        printf("Dikstra: %d of %d in %d ms\n", proccP, trafficPersonVec.size(), timer.elapsed());
+        printf("Dikstra: %d of %d in %d ms\n", proccP, trafficPersonVec.size(), (int)timer.elapsed());
       }
     }
 
     // resize tight indexPathVec and set everyone to the first edge (maybe do in sim?)
     printf("Final Path Size %u\n", currIndexPath);
     indexPathVec.resize(currIndexPath);
-    printf("<< generateRoutesMulti in %d ms\n", timer.elapsed());
+    printf("<< generateRoutesMulti in %d ms\n", (int)timer.elapsed());
     return;
   }
 
