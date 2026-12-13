@@ -36,6 +36,7 @@ Makefile
 # Python
 __pycache__/
 *.pyc
+*.egg-info/
 /cache/
 
 # Demand data (large, contact authors per README)
