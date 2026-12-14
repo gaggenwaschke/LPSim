@@ -51,9 +51,30 @@ artifact inspection, and native/JIT validation commands.
 
 ## Web Visualizer
 
+### Static network view
+
 ```bash
 python3 viz/server.py --network data/networks/sf_bay_area
 # Open http://localhost:8080
+```
+
+### Live simulation view
+
+Enable the structured binary frame dump (`.lpf`, magic `LPSV`) in
+`data/command_line_options.ini`:
+
+```ini
+LIVE_VIZ=true
+LIVE_VIZ_FILE=viz_out/live_frames.lpf
+LIVE_VIZ_INTERVAL_S=10
+```
+
+Live export requires GPU simulation with SP routing (`USE_SP_ROUTING=true`).
+When running in Docker, mount the output directory:
+
+```bash
+mkdir -p viz_out
+docker run --gpus all --rm -v "$PWD/viz_out":/lpsim/viz_out lpsim ./build/lpsim
 ```
 
 ## Development and Tests

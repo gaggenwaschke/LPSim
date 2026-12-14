@@ -53,3 +53,6 @@ Makefile
 LivingCity/obj/
 LivingCity/
 build/
+
+# Live visualization frame dumps (regenerated per run)
+/viz_out/

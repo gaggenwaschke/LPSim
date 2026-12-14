@@ -1,0 +1,38 @@
+#pragma once
+#ifndef LC_LIVE_VIZ_H
+#define LC_LIVE_VIZ_H
+
+#include <fstream>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "lpsim/vehicle.h"
+#include "sp/graph.h"
+
+namespace LC {
+
+class LiveVizWriter {
+ public:
+  bool open(const std::string& networkPath, const std::string& outPath);
+
+  void writeFrame(float simTime,
+                  const std::vector<B18TrafficVehicle>& vehicles,
+                  const std::vector<uint>& allPathsInEdgesCUDAFormat,
+                  const std::map<uint, std::shared_ptr<abm::Graph::Edge>>&
+                      laneMapNumToEdgeDescSP);
+
+  void close();
+  bool isOpen() const { return out_.is_open(); }
+
+ private:
+  std::ofstream out_;
+  std::vector<double> nodeLon_;
+  std::vector<double> nodeLat_;
+  std::vector<char> buf_;
+};
+
+}  // namespace LC
+
+#endif  // LC_LIVE_VIZ_H

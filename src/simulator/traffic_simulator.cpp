@@ -2,7 +2,9 @@
 
 #pragma once
 #include "traffic_simulator.h"
+#include "live_viz.h"
 #include <assert.h>
+#include <memory>
 
 #include "lpsim/benchmarker.h"
 
@@ -406,6 +408,19 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
       
     std::cerr << "Starting simulation ..." << std::endl;
     std::vector<uint> allPathsInEdgesCUDAFormat;
+    std::unique_ptr<LiveVizWriter> liveVizWriter;
+    std::vector<B18TrafficVehicle> liveVizSnapshot;
+    float nextLiveVizFrameT = startTimeSecs;
+    if (liveVizEnabled) {
+      if (!useSP) {
+        std::cerr << "LiveViz: requires USE_SP_ROUTING=true; disabling" << std::endl;
+      } else {
+        liveVizWriter = std::make_unique<LiveVizWriter>();
+        if (!liveVizWriter->open(networkPathSP, liveVizFile)) {
+          liveVizWriter.reset();
+        }
+      }
+    }
     while (currentTime < endTimeSecs) {
       updateEdgeImpedances(graph_, increment_index);
       
@@ -471,6 +486,15 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
                               intersections_size_n, deltaTime, simParameters, numBlocks, threadsPerBlock);
            
           currentTime += deltaTime;
+          if (liveVizWriter && currentTime >= nextLiveVizFrameT) {
+            b18GetDataCUDA(liveVizSnapshot, edgesData);
+            liveVizWriter->writeFrame(currentTime, liveVizSnapshot,
+                                      allPathsInEdgesCUDAFormat,
+                                      laneMapNumToEdgeDescSP);
+            do {
+              nextLiveVizFrameT += liveVizIntervalS;
+            } while (nextLiveVizFrameT <= currentTime);
+          }
           // if(currentTime>18030)break;
         }
         progress += 0.1;
