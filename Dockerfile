@@ -79,6 +79,7 @@ RUN mkdir -p build && cd build && \
     else \
         python3 ../tools/check_cuda_artifacts.py lpsim; \
     fi && \
+    ./test_live_viz && \
     ldd lpsim
 
 ############################

@@ -1,0 +1,166 @@
+import struct
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "viz"))
+
+from frame_format import (
+    FRAME_HEADER,
+    FRAME_MAGIC,
+    FRAME_VERSION,
+    VEHICLE_BYTES,
+    FrameDecoder,
+)
+
+# Golden frame shared with tests/test_live_viz.cpp: two vehicles at t=18010.0.
+GOLDEN_FRAME = bytes.fromhex(
+    "4c50535601000000000000008096d14002000000300000002a00000007000000"
+    "0000000000a05ec00000000000205ec00000000000a042400000000000004340"
+    "0000b04000004841"
+)
+GOLDEN_EMPTY = bytes.fromhex("4c50535601000000000000000099d1400000000000000000")
+
+
+def encode_frame(t, ids, lons, lats, speeds):
+    count = len(ids)
+    assert len(lons) == len(lats) == len(speeds) == count
+    header = FRAME_HEADER.pack(
+        FRAME_MAGIC, FRAME_VERSION, t, count, count * VEHICLE_BYTES
+    )
+    if count == 0:
+        return header
+    payload = (
+        struct.pack(f"<{count}i", *ids)
+        + struct.pack(f"<{count}d", *lons)
+        + struct.pack(f"<{count}d", *lats)
+        + struct.pack(f"<{count}f", *speeds)
+    )
+    return header + payload
+
+
+def test_header_constants():
+    assert FRAME_MAGIC == b"LPSV"
+    assert FRAME_VERSION == 1
+    assert FRAME_HEADER.size == 24
+    assert VEHICLE_BYTES == 24
+
+
+def test_encode_matches_golden_frame():
+    assert (
+        encode_frame(
+            18010.0,
+            [42, 7],
+            [-122.5, -120.5],
+            [37.25, 38.0],
+            [5.5, 12.5],
+        )
+        == GOLDEN_FRAME
+    )
+    assert encode_frame(18020.0, [], [], [], []) == GOLDEN_EMPTY
+
+
+def test_decode_golden_frame():
+    decoder = FrameDecoder()
+    frames = decoder.feed(GOLDEN_FRAME)
+    assert frames == [
+        {
+            "t": 18010.0,
+            "v": [
+                (42, -122.5, 37.25, 5.5),
+                (7, -120.5, 38.0, 12.5),
+            ],
+        }
+    ]
+
+
+def test_encode_decode_roundtrip_precision():
+    ids = [0, -1, 2**31 - 1, -(2**31)]
+    lons = [-122.4194155, 0.0, 180.0, -180.0]
+    lats = [37.7749295, -90.0, 45.123456789, 37.0]
+    speeds = [0.0, 1.23456, 33.333332, 120.5]
+    raw = encode_frame(12345.5, ids, lons, lats, speeds)
+    frames = FrameDecoder().feed(raw)
+    assert len(frames) == 1
+    assert frames[0]["t"] == 12345.5
+    got_ids = [v[0] for v in frames[0]["v"]]
+    got_lons = [v[1] for v in frames[0]["v"]]
+    got_lats = [v[2] for v in frames[0]["v"]]
+    got_speeds = [v[3] for v in frames[0]["v"]]
+    assert got_ids == ids
+    assert got_lons == np.round(lons, 6).tolist()
+    assert got_lats == np.round(lats, 6).tolist()
+    assert got_speeds == np.round(np.asarray(speeds, dtype=np.float32), 1).tolist()
+
+
+def test_decode_empty_frame():
+    frames = FrameDecoder().feed(GOLDEN_EMPTY)
+    assert frames == [{"t": 18020.0, "v": []}]
+
+
+def test_stream_splits_at_every_boundary():
+    stream = GOLDEN_FRAME + GOLDEN_EMPTY + GOLDEN_FRAME
+    for split in range(len(stream) + 1):
+        decoder = FrameDecoder()
+        frames = decoder.feed(stream[:split]) + decoder.feed(stream[split:])
+        assert [f["t"] for f in frames] == [18010.0, 18020.0, 18010.0]
+        assert frames[0]["v"] == frames[2]["v"]
+
+
+def test_byte_by_byte_feed():
+    stream = GOLDEN_FRAME + GOLDEN_EMPTY
+    decoder = FrameDecoder()
+    frames = []
+    for i in range(len(stream)):
+        frames.extend(decoder.feed(stream[i : i + 1]))
+    assert [f["t"] for f in frames] == [18010.0, 18020.0]
+
+
+def test_partial_frame_is_buffered_until_complete():
+    decoder = FrameDecoder()
+    assert decoder.feed(GOLDEN_FRAME[:-1]) == []
+    assert decoder.feed(GOLDEN_FRAME[-1:]) == [
+        {"t": 18010.0, "v": [(42, -122.5, 37.25, 5.5), (7, -120.5, 38.0, 12.5)]}
+    ]
+
+
+def test_resync_skips_leading_garbage():
+    decoder = FrameDecoder()
+    frames = decoder.feed(b"\x00garbage-before-magic" + GOLDEN_FRAME)
+    assert len(frames) == 1
+    assert frames[0]["t"] == 18010.0
+
+
+def test_resync_rejects_bad_version_and_payload_size():
+    bad_version = bytearray(GOLDEN_FRAME)
+    struct.pack_into("<I", bad_version, 4, 2)
+    bad_payload = bytearray(GOLDEN_FRAME)
+    struct.pack_into("<I", bad_payload, 20, 23)
+    decoder = FrameDecoder()
+    frames = decoder.feed(bytes(bad_version) + bytes(bad_payload) + GOLDEN_FRAME)
+    assert len(frames) == 1
+    assert frames[0]["t"] == 18010.0
+    assert frames[0]["v"][0][0] == 42
+
+
+def test_reset_discards_partial_bytes():
+    decoder = FrameDecoder()
+    assert decoder.feed(GOLDEN_FRAME[:30]) == []
+    decoder.reset()
+    assert decoder.feed(GOLDEN_FRAME) == [
+        {"t": 18010.0, "v": [(42, -122.5, 37.25, 5.5), (7, -120.5, 38.0, 12.5)]}
+    ]
+
+
+@pytest.mark.parametrize("count", [0, 1, 5])
+def test_roundtrip_counts(count):
+    ids = list(range(count))
+    lons = [-122.0 - i for i in range(count)]
+    lats = [37.0 + i for i in range(count)]
+    speeds = [float(i) for i in range(count)]
+    frames = FrameDecoder().feed(encode_frame(1.0, ids, lons, lats, speeds))
+    assert len(frames) == 1
+    assert len(frames[0]["v"]) == count

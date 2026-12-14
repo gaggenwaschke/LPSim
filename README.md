@@ -36,7 +36,8 @@ docker run --gpus all --rm lpsim ./build/lpsim
 The multi-stage Dockerfile is based on Ubuntu 26.04 with CUDA 13.5.1, Qt6,
 and Boost/Pandana built from source. Override `LPSIM_CUDA_ARCHITECTURES` to
 target specific GPUs (for example `"90-real;90-virtual"`), and use
-`LPSIM_ARCH_FLAGS` / `LPSIM_CXXFLAGS` for host tuning.
+`LPSIM_ARCH_FLAGS` / `LPSIM_CXXFLAGS` for host tuning. The image build also
+compiles and runs the host-only C++ wire-format tests.
 
 ### GPU architecture compatibility
 
@@ -98,7 +99,13 @@ Python 3.10 or newer is required for the tools, RL environment, and tests.
 
 ```bash
 python3 -m pip install -e ".[dev,tools]"
+python3 -m pytest tests/ -q
+ruff check . && black --check .
 ```
+
+For C++ tests, build inside the CUDA development image (or a native toolchain
+matching the Dockerfile) and run `ctest --test-dir build -R live_viz_format`
+or `./build/test_live_viz`.
 
 ## Generate a Custom OpenStreetMap Network
 

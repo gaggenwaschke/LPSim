@@ -123,6 +123,16 @@ target_compile_options(lpsim PRIVATE
     >
 )
 
+# Live visualization wire-format test (host-only, no CUDA/GPU needed)
+enable_testing()
+add_executable(test_live_viz
+    tests/test_live_viz.cpp
+    src/simulator/live_viz.cpp
+)
+target_link_libraries(test_live_viz PRIVATE Qt6::Core Qt6::Gui)
+target_compile_definitions(test_live_viz PRIVATE QT_CORE_LIB QT_GUI_LIB)
+add_test(NAME live_viz_format COMMAND test_live_viz)
+
 # Install
 install(TARGETS lpsim RUNTIME DESTINATION bin)
 install(DIRECTORY data/ DESTINATION share/lpsim/data)
