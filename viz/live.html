@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>LPSim Live</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script src="https://unpkg.com/deck.gl@latest/dist.min.js"></script>
+    <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
+    <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
+    <style>
+        body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; overflow: hidden; background: #0a0a1e; }
+        #container { width: 100vw; height: 100vh; }
+        #panel {
+            position: absolute; top: 16px; left: 16px; z-index: 10;
+            background: rgba(10, 10, 30, 0.92); color: #e0e0e0; padding: 20px;
+            border-radius: 12px; max-width: 300px; backdrop-filter: blur(10px);
+            border: 1px solid rgba(255,255,255,0.08);
+        }
+        #panel h1 { margin: 0 0 4px 0; font-size: 20px; color: #fff; }
+        #panel .sub { color: #78909c; font-size: 11px; margin-bottom: 12px; }
+        .row { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,0.05); font-size: 12px; }
+        .row .v { color: #4fc3f7; font-weight: 500; }
+        #time-display { margin-top: 12px; text-align: center; }
+        #time-display .clock { font-size: 28px; color: #fff; font-weight: 300; font-variant-numeric: tabular-nums; }
+        #time-display .label { font-size: 10px; color: #607d8b; margin-top: 2px; }
+        .legend { margin-top: 10px; font-size: 10px; color: #607d8b; }
+        .leg-item { display: flex; align-items: center; margin: 3px 0; }
+        .leg-dot { width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+        #loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); color: #fff; font-size: 16px; z-index: 100; }
+        .link { position: absolute; bottom: 16px; right: 16px; z-index: 10; background: rgba(10,10,30,0.9); color: #4fc3f7; padding: 8px 14px; border-radius: 8px; text-decoration: none; font-size: 12px; border: 1px solid rgba(79,195,247,0.3); }
+    </style>
+</head>
+<body>
+    <div id="container"></div>
+    <div id="loading">Loading network...</div>
+    <div id="panel" style="display:none">
+        <h1>LPSim Live</h1>
+        <div class="sub">Real-time GPU simulation stream</div>
+        <div class="row"><span>Status</span><span class="v" id="status">connecting</span></div>
+        <div class="row"><span>Frames</span><span class="v" id="n-frames">0</span></div>
+        <div class="row"><span>Active vehicles</span><span class="v" id="n-vehicles">0</span></div>
+        <div id="time-display">
+            <div class="clock" id="clock">--:--</div>
+            <div class="label">Simulated Time</div>
+        </div>
+        <div class="legend">
+            <div class="leg-item"><div class="leg-dot" style="background:#e63c3c"></div>Stopped (0 m/s)</div>
+            <div class="leg-item"><div class="leg-dot" style="background:#ffd740"></div>Crawling (8 m/s)</div>
+            <div class="leg-item"><div class="leg-dot" style="background:#28dc9a"></div>Free flow (16+ m/s)</div>
+            <div class="leg-item"><div class="leg-dot" style="background:#4fc3f7"></div>Recent trail (10 min)</div>
+        </div>
+    </div>
+    <a class="link" href="https://github.com/Xuan-1998/LPSim">GitHub</a>
+
+    <script>
+    const {DeckGL, GeoJsonLayer, TripsLayer, ScatterplotLayer} = deck;
+
+    const TRAIL_S = 600;          // keep 10 min of history per vehicle
+    const DROP_AFTER_FRAMES = 3;  // remove a vehicle after it misses 3 frames
+
+    let deckgl;
+    let networkData;
+    let simT = null;
+    let frameCount = 0;
+    const vehicles = new Map(); // id -> {path: [[lon,lat,t],...], speed, lastFrame}
+
+    function formatTime(seconds) {
+        const h = Math.floor(seconds / 3600);
+        const m = Math.floor((seconds % 3600) / 60);
+        return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
+    }
+
+    function speedColor(s) {
+        const t = Math.min(Math.max(s, 0) / 16, 1);
+        return [
+            Math.round(230 * (1 - t) + 40 * t),
+            Math.round(60 * (1 - t) + 220 * t),
+            Math.round(60 * (1 - t) + 90 * t),
+        ];
+    }
+
+    function setStatus(text) {
+        document.getElementById('status').textContent = text;
+    }
+
+    function onFrame(frame) {
+        simT = frame.t;
+        frameCount++;
+        const seen = new Set();
+        for (const [id, lon, lat, spd] of frame.v) {
+            seen.add(id);
+            let veh = vehicles.get(id);
+            if (!veh) {
+                veh = {path: [], speed: 0, lastFrame: frameCount};
+                vehicles.set(id, veh);
+            }
+            veh.path.push([lon, lat, frame.t]);
+            veh.speed = spd;
+            veh.lastFrame = frameCount;
+            const cutoff = frame.t - TRAIL_S;
+            while (veh.path.length > 2 && veh.path[0][2] < cutoff) {
+                veh.path.shift();
+            }
+        }
+        for (const [id, veh] of vehicles) {
+            if (frameCount - veh.lastFrame > DROP_AFTER_FRAMES) {
+                vehicles.delete(id);
+            }
+        }
+        render();
+    }
+
+    function render() {
+        document.getElementById('clock').textContent =
+            simT === null ? '--:--' : formatTime(simT);
+        document.getElementById('n-frames').textContent =
+            frameCount.toLocaleString();
+        document.getElementById('n-vehicles').textContent =
+            vehicles.size.toLocaleString();
+
+        const trails = [];
+        const points = [];
+        for (const veh of vehicles.values()) {
+            if (veh.path.length >= 2) trails.push(veh.path);
+            const last = veh.path[veh.path.length - 1];
+            if (last) points.push({pos: [last[0], last[1]], speed: veh.speed});
+        }
+
+        deckgl.setProps({
+            layers: [
+                new GeoJsonLayer({
+                    id: 'roads',
+                    data: networkData,
+                    lineWidthScale: 1.5,
+                    lineWidthMinPixels: 0.5,
+                    getLineColor: [66, 165, 245, 40],
+                    getLineWidth: 1,
+                }),
+                new TripsLayer({
+                    id: 'trails',
+                    data: trails,
+                    getPath: d => d.map(p => [p[0], p[1]]),
+                    getTimestamps: d => d.map(p => p[2]),
+                    getColor: [79, 195, 247],
+                    opacity: 0.75,
+                    widthMinPixels: 2,
+                    trailLength: TRAIL_S,
+                    currentTime: simT,
+                    shadowEnabled: false,
+                }),
+                new ScatterplotLayer({
+                    id: 'vehicles',
+                    data: points,
+                    getPosition: d => d.pos,
+                    getFillColor: d => speedColor(d.speed),
+                    getRadius: 3,
+                    radiusMinPixels: 2,
+                    radiusMaxPixels: 6,
+                    pickable: false,
+                }),
+            ]
+        });
+    }
+
+    function connect() {
+        const es = new EventSource('/api/stream');
+        es.onopen = () => setStatus('live');
+        es.onmessage = (e) => onFrame(JSON.parse(e.data));
+        es.onerror = () => setStatus('reconnecting…');
+    }
+
+    async function init() {
+        const resp = await fetch('/api/network');
+        networkData = await resp.json();
+
+        let cx = 0, cy = 0, n = 0;
+        for (const f of networkData.features.slice(0, 500)) {
+            cx += f.geometry.coordinates[0][0];
+            cy += f.geometry.coordinates[0][1];
+            n++;
+        }
+
+        deckgl = new DeckGL({
+            container: 'container',
+            mapStyle: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json',
+            initialViewState: {
+                longitude: cx / n, latitude: cy / n,
+                zoom: 10, pitch: 50, bearing: -20
+            },
+            controller: true,
+            layers: []
+        });
+
+        document.getElementById('loading').style.display = 'none';
+        document.getElementById('panel').style.display = 'block';
+        connect();
+    }
+
+    init();
+    </script>
+</body>
+</html>

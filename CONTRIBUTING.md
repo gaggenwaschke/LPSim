@@ -45,6 +45,7 @@ python3 -m pip install -e ".[dev,tools]"
 - **Multi-GPU optimization**: stream pipelining, dynamic repartitioning, NCCL integration
 - **Traffic modeling**: new vehicle types, intersection logic, signal control
 - **RL/AI integration**: per-timestep state export, Gymnasium env improvements
+- **Live visualization**: additional layers, metrics, and frame stream tooling
 - **Profiling**: roofline analysis, memory bandwidth optimization
 
 ## Testing
@@ -59,6 +60,10 @@ python3 tools/generate_demand.py --network data/networks/sf_bay_area --num-trips
 # Run simulation (requires GPU)
 docker run --gpus all --rm lpsim ./build/lpsim
 ```
+
+To try the live visualizer, enable `LIVE_VIZ=true` in
+`data/command_line_options.ini` (SP routing only) and follow the instructions in
+`README.md`.
 
 ## Reporting Issues
 

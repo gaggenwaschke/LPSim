@@ -15,7 +15,7 @@ GPU-accelerated, multi-GPU simulator for large-scale network flow and agent-base
 | **Multi-modal** | Cars + UAM (urban air mobility) with vertiport queueing |
 | **RL-ready** | Gymnasium environment wrapper for training dispatch/pricing policies |
 | **LLM-ready** | Structured state API compatible with OpenAI/Anthropic tool-use |
-| **Web Viz** | Browser-based 3D network visualization via deck.gl |
+| **Web Viz** | Browser-based 3D network visualization and live simulation streaming via deck.gl |
 
 ---
 
@@ -76,6 +76,21 @@ When running in Docker, mount the output directory:
 mkdir -p viz_out
 docker run --gpus all --rm -v "$PWD/viz_out":/lpsim/viz_out lpsim ./build/lpsim
 ```
+
+Then start the SSE bridge on the host (the runtime image has no Python) and
+open the live page:
+
+```bash
+python3 viz/live_server.py \
+    --frames viz_out/live_frames.lpf \
+    --network data/networks/sf_bay_area \
+    --port 8080
+# Open http://localhost:8080
+```
+
+`viz/live_server.py` tails the frame file while the simulation runs, decodes
+each frame with NumPy, and streams JSON updates to the deck.gl/MapLibre page
+in `viz/live.html`. The frame format is documented in `viz/frame_format.py`.
 
 ## Development and Tests
 
