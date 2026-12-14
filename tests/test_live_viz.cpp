@@ -98,6 +98,26 @@ DecodedFrame decodeFrame(const std::vector<uint8_t>& bytes, size_t offset) {
 }  // namespace
 
 int main() {
+  {
+    LC::LiveVizPacer pacer(4.0f);
+    CHECK(pacer.shouldEmit(0.0));
+    CHECK(!pacer.shouldEmit(0.1));
+    CHECK(!pacer.shouldEmit(0.249));
+    CHECK(pacer.shouldEmit(0.25));
+    CHECK(!pacer.shouldEmit(0.4));
+    CHECK(pacer.shouldEmit(0.5));
+  }
+  {
+    LC::LiveVizPacer unlimited(0.0f);
+    CHECK(unlimited.shouldEmit(0.0));
+    CHECK(unlimited.shouldEmit(0.0));
+  }
+  {
+    LC::LiveVizPacer negative(-1.0f);
+    CHECK(negative.shouldEmit(0.0));
+    CHECK(negative.shouldEmit(0.0));
+  }
+
   const fs::path tmp =
       fs::temp_directory_path() /
       ("lpsim_live_viz_test_" + std::to_string(static_cast<long>(getpid())));

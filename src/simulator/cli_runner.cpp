@@ -64,6 +64,12 @@ void B18CommandLineVersion::runB18Simulation() {
     std::cerr << "LIVE_VIZ_INTERVAL_S must be > 0; using 10" << std::endl;
     liveVizIntervalS = 10;
   }
+  float liveVizMaxFps = settings.value("LIVE_VIZ_MAX_FPS", 30).toFloat();
+  if (liveVizMaxFps < 0) {
+    std::cerr << "LIVE_VIZ_MAX_FPS must be >= 0 (0 = unlimited); using 0"
+              << std::endl;
+    liveVizMaxFps = 0;
+  }
 
   RoadGraph roadGraph;
   std::vector<std::string> allParameters = {"GUI", "USE_CPU", "USE_JOHNSON_ROUTING",
@@ -73,7 +79,8 @@ void B18CommandLineVersion::runB18Simulation() {
                                             "TIME_STEP", "START_HR", "END_HR",
                                             "SHOW_BENCHMARKS", "REROUTE_INCREMENT",
                                             "OD_DEMAND_FILENAME","PARTITION_FILENAME", "NUM_GPUS","RUN_UNIT_TESTS",
-                                            "LIVE_VIZ", "LIVE_VIZ_FILE", "LIVE_VIZ_INTERVAL_S"};
+                                            "LIVE_VIZ", "LIVE_VIZ_FILE", "LIVE_VIZ_INTERVAL_S",
+                                            "LIVE_VIZ_MAX_FPS"};
 
   for (const auto inputedParameter: settings.childKeys()) {
     if (inputedParameter.at(0) != QChar('#') // it's a comment
@@ -186,6 +193,7 @@ void B18CommandLineVersion::runB18Simulation() {
     b18TrafficSimulator.liveVizEnabled = liveViz;
     b18TrafficSimulator.liveVizFile = liveVizFile;
     b18TrafficSimulator.liveVizIntervalS = liveVizIntervalS;
+    b18TrafficSimulator.liveVizMaxFps = liveVizMaxFps;
 	  //if useSP, convert all_paths to indexPathVec format and run simulation
     b18TrafficSimulator.simulateInGPU(ngpus, numOfPasses, startSimulationH, endSimulationH,
         useJohnsonRouting, useSP, street_graph, simParameters,

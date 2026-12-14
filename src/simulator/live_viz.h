@@ -13,6 +13,17 @@
 
 namespace LC {
 
+class LiveVizPacer {
+ public:
+  explicit LiveVizPacer(float maxFps);
+  bool shouldEmit(double nowSeconds);
+
+ private:
+  double minIntervalS_;
+  double lastEmitS_ = 0.0;
+  bool hasEmitted_ = false;
+};
+
 class LiveVizWriter {
  public:
   bool open(const std::string& networkPath, const std::string& outPath);

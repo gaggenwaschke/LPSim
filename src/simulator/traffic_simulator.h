@@ -86,6 +86,7 @@ class B18TrafficSimulator {
   bool liveVizEnabled = false;
   std::string liveVizFile = "live_frames.lpf";
   float liveVizIntervalS = 10.0f;
+  float liveVizMaxFps = 30.0f;  // wall-clock cap; 0 = unlimited
 
   // Lanes
   std::vector<uint> edgeIdToLaneMapNum;

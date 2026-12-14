@@ -6,7 +6,7 @@ and serves it to the browser over Server-Sent Events.
 Usage (while a simulation with LIVE_VIZ=true is running):
 
     python viz/live_server.py --frames viz_out/live_frames.lpf \
-        --network data/networks/sf_bay_area --port 8080
+        --network data/networks/sf_bay_area --port 8080 --max-fps 30
 
 Then open http://localhost:8080
 """
@@ -77,6 +77,7 @@ class FrameBroker:
 class LiveHandler(SimpleHTTPRequestHandler):
     broker = None
     network_geojson = None
+    max_fps = 30.0  # 0 = unlimited
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(Path(__file__).parent), **kwargs)
@@ -134,14 +135,25 @@ class LiveHandler(SimpleHTTPRequestHandler):
         self.send_header("Connection", "keep-alive")
         self.end_headers()
         last = 0
+        min_interval = 1.0 / self.max_fps if self.max_fps > 0 else 0.0
+        next_send = 0.0
         try:
             while True:
                 count, frame = self.broker.wait_for_frame(last, timeout=15.0)
                 if frame is not None and count > last:
+                    if min_interval > 0:
+                        delay = next_send - time.monotonic()
+                        if delay > 0:
+                            time.sleep(delay)
+                            with self.broker.cond:
+                                count = self.broker.frame_count
+                                frame = self.broker.latest
                     payload = json.dumps(frame, separators=(",", ":"))
                     self.wfile.write(f"data: {payload}\n\n".encode())
                     self.wfile.flush()
                     last = count
+                    if min_interval > 0:
+                        next_send = time.monotonic() + min_interval
                 else:
                     # heartbeat keeps browsers from dropping idle connections
                     self.wfile.write(b": ping\n\n")
@@ -159,7 +171,15 @@ def main():
     )
     parser.add_argument("--network", default="data/networks/sf_bay_area")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument(
+        "--max-fps",
+        type=float,
+        default=30.0,
+        help="Maximum SSE updates per second (0 = unlimited; default: 30)",
+    )
     args = parser.parse_args()
+    if args.max_fps < 0:
+        parser.error("--max-fps must be >= 0 (0 = unlimited)")
 
     print(f"Loading network from {args.network}...")
     geojson = load_network_geojson(args.network)
@@ -171,6 +191,7 @@ def main():
 
     LiveHandler.broker = broker
     LiveHandler.network_geojson = geojson
+    LiveHandler.max_fps = args.max_fps
     server = ThreadingHTTPServer(("0.0.0.0", args.port), LiveHandler)
     print(f"Live visualizer running at http://localhost:{args.port}")
     print("Press Ctrl+C to stop")

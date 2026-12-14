@@ -4,6 +4,7 @@
 #include "traffic_simulator.h"
 #include "live_viz.h"
 #include <assert.h>
+#include <chrono>
 #include <memory>
 
 #include "lpsim/benchmarker.h"
@@ -411,6 +412,8 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
     std::unique_ptr<LiveVizWriter> liveVizWriter;
     std::vector<B18TrafficVehicle> liveVizSnapshot;
     float nextLiveVizFrameT = startTimeSecs;
+    LiveVizPacer liveVizPacer(liveVizMaxFps);
+    const auto liveVizClockStart = std::chrono::steady_clock::now();
     if (liveVizEnabled) {
       if (!useSP) {
         std::cerr << "LiveViz: requires USE_SP_ROUTING=true; disabling" << std::endl;
@@ -487,10 +490,14 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
            
           currentTime += deltaTime;
           if (liveVizWriter && currentTime >= nextLiveVizFrameT) {
-            b18GetDataCUDA(liveVizSnapshot, edgesData);
-            liveVizWriter->writeFrame(currentTime, liveVizSnapshot,
-                                      allPathsInEdgesCUDAFormat,
-                                      laneMapNumToEdgeDescSP);
+            const double nowS = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - liveVizClockStart).count();
+            if (liveVizPacer.shouldEmit(nowS)) {
+              b18GetDataCUDA(liveVizSnapshot, edgesData);
+              liveVizWriter->writeFrame(currentTime, liveVizSnapshot,
+                                        allPathsInEdgesCUDAFormat,
+                                        laneMapNumToEdgeDescSP);
+            }
             do {
               nextLiveVizFrameT += liveVizIntervalS;
             } while (nextLiveVizFrameT <= currentTime);

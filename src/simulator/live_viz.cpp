@@ -23,6 +23,17 @@ std::vector<std::string> splitCsv(const std::string& line) {
 
 }  // namespace
 
+LiveVizPacer::LiveVizPacer(float maxFps)
+    : minIntervalS_(maxFps > 0.0f ? 1.0 / static_cast<double>(maxFps) : 0.0) {}
+
+bool LiveVizPacer::shouldEmit(double nowSeconds) {
+  if (minIntervalS_ <= 0.0) return true;
+  if (hasEmitted_ && nowSeconds - lastEmitS_ < minIntervalS_) return false;
+  hasEmitted_ = true;
+  lastEmitS_ = nowSeconds;
+  return true;
+}
+
 bool LiveVizWriter::open(const std::string& networkPath,
                          const std::string& outPath) {
   const std::string nodeFileName = networkPath + "nodes.csv";

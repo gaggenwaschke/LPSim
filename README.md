@@ -68,9 +68,13 @@ Enable the structured binary frame dump (`.lpf`, magic `LPSV`) in
 LIVE_VIZ=true
 LIVE_VIZ_FILE=viz_out/live_frames.lpf
 LIVE_VIZ_INTERVAL_S=10
+LIVE_VIZ_MAX_FPS=30
 ```
 
-Live export requires GPU simulation with SP routing (`USE_SP_ROUTING=true`).
+`LIVE_VIZ_INTERVAL_S` controls simulated-time sampling. `LIVE_VIZ_MAX_FPS`
+caps frame export by wall-clock rate (`0` = unlimited) so dense sampling does
+not inflate simulation overhead. Live export requires GPU simulation with SP
+routing (`USE_SP_ROUTING=true`).
 When running in Docker, mount the output directory:
 
 ```bash
@@ -85,13 +89,16 @@ open the live page:
 python3 viz/live_server.py \
     --frames viz_out/live_frames.lpf \
     --network data/networks/sf_bay_area \
-    --port 8080
+    --port 8080 --max-fps 30
 # Open http://localhost:8080
 ```
 
 `viz/live_server.py` tails the frame file while the simulation runs, decodes
 each frame with NumPy, and streams JSON updates to the deck.gl/MapLibre page
-in `viz/live.html`. The frame format is documented in `viz/frame_format.py`.
+in `viz/live.html`. `--max-fps` caps SSE updates (`0` = unlimited); the page
+coalesces incoming frames and caps deck.gl rendering at 30 FPS by default.
+Override the browser cap with `?maxFps=15` (or `?maxFps=0` for unlimited).
+The frame format is documented in `viz/frame_format.py`.
 
 ## Development and Tests
 
