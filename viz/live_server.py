@@ -64,7 +64,9 @@ class FrameBroker:
                         self.frame_count += 1
                         self.cond.notify_all()
             else:
-                time.sleep(0.25)
+                # Poll quickly enough to keep up with the simulator's frame
+                # rate; the size check is cheap and SSE still rate-limits.
+                time.sleep(0.02)
 
     def wait_for_frame(self, after_count, timeout=15.0):
         """Block until frame_count > after_count; return (count, frame)."""
