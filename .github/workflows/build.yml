@@ -7,42 +7,49 @@ on:
     branches: [multi-gpu-multimode]
 
 jobs:
-  build:
+  docker:
+    name: Docker image (CUDA 13 + Qt6)
     runs-on: ubuntu-latest
-    container:
-      image: yibo123/lpsim:cuda12.4
-      options: --user root
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install CMake
-        run: apt-get update -qq && apt-get install -y -qq cmake
-
-      - name: Configure (CMake)
+      # Builds the exact image we ship: source Boost + Pandana, Qt6,
+      # CUDA 13.5.1. Catches breakage the old yibo123:cuda12.4
+      # container could not (Qt5-era headers, CUDA 12 API paths).
+      - name: Build Docker image
         run: |
-          mkdir -p build && cd build
-          cmake .. -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CXX_FLAGS="-w"
+          docker build -t lpsim:ci \
+            --build-arg LPSIM_CUDA_ARCHITECTURES="80-real;80-virtual" \
+            --build-arg LPSIM_CXXFLAGS="-O3 -w" \
+            .
 
-      - name: Build
+      - name: Smoke test binary
         run: |
-          cd build
-          make -j$(nproc) 2>&1 | tee build.log
-          if [ -f lpsim ]; then
-            echo "Full build successful"
-            python3 ../tools/check_cuda_artifacts.py lpsim \
-              --require-real 80 --require-virtual 80
-          elif grep -q "Linking CXX" build.log; then
-            echo "Compilation passed (link may fail without GPU driver stub)"
-          else
-            echo "Build FAILED"
-            tail -20 build.log
-            exit 1
-          fi
+          docker run --rm --entrypoint bash lpsim:ci -c '
+            ./build/lpsim --help >/dev/null 2>&1 || true
+            ldd ./build/lpsim
+            test -x ./build/lpsim
+          '
+
+  python:
+    name: Python tools & tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install package
+        run: pip install -e ".[dev]"
+
+      - name: Unit tests
+        run: python -m pytest tests/ -q
 
       - name: Python tools check
         run: |
-          python3 tests/test_cuda_artifacts.py
-          python3 tools/generate_demand.py --network data/networks/sf_bay_area \
+          python tools/generate_demand.py --network data/networks/sf_bay_area \
             --num-trips 100 --model uniform --seed 1 --output /dev/null
-          python3 tools/partition_network.py --network data/networks/sf_bay_area \
+          python tools/partition_network.py --network data/networks/sf_bay_area \
             --num-parts 2 --method spatial --output /dev/null

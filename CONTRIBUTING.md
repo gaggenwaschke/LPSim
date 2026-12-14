@@ -32,7 +32,7 @@ python3 -m pip install -e ".[dev,tools]"
 4. Run the Python test suite on the host
 5. Test GPU simulation changes with the bundled `sf_bay_area` network
 6. Push and create a PR against `multi-gpu-multimode`
-7. CI will verify compilation automatically
+7. CI builds the tracked Docker image and runs pytest/tool smoke checks
 
 ## Code Style
 
@@ -49,8 +49,8 @@ python3 -m pip install -e ".[dev,tools]"
 
 ## Testing
 
-GPU simulation requires NVIDIA GPU hardware. The CI pipeline verifies
-compilation on CPU-only runners. For full end-to-end testing:
+GPU simulation requires NVIDIA GPU hardware. CI builds the Docker image on
+CPU-only runners and runs the Python tests on the host.
 
 ```bash
 # Generate test demand
