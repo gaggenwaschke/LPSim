@@ -22,6 +22,7 @@
 #endif
 
 const int kMaxMapWidthM = 1024;
+constexpr float kIntersectionEventSeconds = 20.0f;
 const uint kMaskOutEdge = 0x000000;
 const uint kMaskInEdge = 0x800000;
 const uint kMaskLaneMap = 0x007FFFFF;

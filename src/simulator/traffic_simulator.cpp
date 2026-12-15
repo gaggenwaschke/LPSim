@@ -3,6 +3,7 @@
 #pragma once
 #include "traffic_simulator.h"
 #include "live_viz.h"
+#include <algorithm>
 #include <assert.h>
 #include <chrono>
 #include <cstdint>
@@ -495,6 +496,14 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
       currentTime = startTimeSecs;
     }
 
+    const bool hasAirEdges = std::any_of(edgesData.begin(), edgesData.end(),
+        [](const B18EdgeData &edge) { return edge.maxSpeedMperSec < 0.0f; });
+    const bool skipIdleIntersectionUpdates = !hasAirEdges;
+    float nextIntersectionEvent = 0.0f;
+    if (skipIdleIntersectionUpdates) {
+      std::cout << "Intersection event skipping enabled" << std::endl;
+    }
+
     QElapsedTimer timer;
     //G::global()["cuda_render_displaylist_staticRoadsBuildings"] = 1;//display list
     timer.start();
@@ -624,8 +633,14 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
         float nextMilestone = currentBatchStartTimeSecs + (progress + 0.1) * (currentBatchEndTimeSecs - currentBatchStartTimeSecs);
         while(currentTime < nextMilestone) {
           
+          const bool updateIntersections = !skipIdleIntersectionUpdates ||
+              currentTime > nextIntersectionEvent;
           b18SimulateTrafficCUDA(currentTime, trafficVehicleVec.size(),
-                              intersections_size_n, deltaTime, simParameters, numBlocks, threadsPerBlock);
+                              intersections_size_n, deltaTime, simParameters, numBlocks, threadsPerBlock,
+                              updateIntersections);
+          if (skipIdleIntersectionUpdates && updateIntersections) {
+            nextIntersectionEvent = currentTime + kIntersectionEventSeconds;
+          }
            
           currentTime += deltaTime;
           if (liveVizWriter && currentTime >= nextLiveVizFrameT) {

@@ -2119,7 +2119,7 @@ __global__ void kernel_intersectionOneSimulation(
       }
     }
 
-    const float deltaEvent = 20.0f;
+    const float deltaEvent = kIntersectionEventSeconds;
     if (currentTime > intersections[i].nextEvent && intersections[i].totalInOutEdges > 0) {
 
       uint edgeOT = intersections[i].edge[intersections[i].state];
@@ -2322,7 +2322,8 @@ void b18SimulateTrafficCUDA(float currentTime,
   float deltaTime,
   const parameters simParameters,
   int numBlocks,
-  int threadsPerBlock) {
+  int threadsPerBlock,
+  bool updateIntersections) {
   intersectionBench.startMeasuring();
 
   // Phase 1: Async double-buffer flip + lane map clear (all GPUs in parallel)
@@ -2346,14 +2347,18 @@ void b18SimulateTrafficCUDA(float currentTime,
   }
   readFirstMapC = !readFirstMapC;
 
-  // Phase 2: Intersection signal update (launched on per-GPU streams, overlaps with memset)
-  for (int i = 0; i < ngpus; i++) {
-    cudaSetDevice(i);
-    if (numIntersections_n[i] > 0) {
-      kernel_intersectionOneSimulation<<<(numIntersections_n[i] + 511) / 512, 512,
-                                          0, gpuStreams[i]>>>(
-          numIntersections_n[i], currentTime, intersections_d[i], trafficLights_d[i]);
-      gpuErrchk(cudaPeekAtLastError());
+  // Phase 2: Intersection signal update (launched on per-GPU streams, overlaps with memset).
+  // Static traffic lights only change every kIntersectionEventSeconds, so skip the
+  // whole launch between events when no UAM/vertiport edges are present.
+  if (updateIntersections) {
+    for (int i = 0; i < ngpus; i++) {
+      cudaSetDevice(i);
+      if (numIntersections_n[i] > 0) {
+        kernel_intersectionOneSimulation<<<(numIntersections_n[i] + 511) / 512, 512,
+                                            0, gpuStreams[i]>>>(
+            numIntersections_n[i], currentTime, intersections_d[i], trafficLights_d[i]);
+        gpuErrchk(cudaPeekAtLastError());
+      }
     }
   }
   intersectionBench.stopMeasuring();
