@@ -5,6 +5,9 @@
 #include "live_viz.h"
 #include <assert.h>
 #include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 
 #include "lpsim/benchmarker.h"
@@ -49,6 +52,119 @@ namespace LC {
 
 const float intersectionClearance = 7.8f;
 const bool calculatePollution = true;
+
+namespace {
+
+constexpr uint32_t kRouteCacheMagic = 0x4352504c;
+constexpr uint32_t kRouteCacheVersion = 1;
+
+uint64_t hashBytes(const void *data, size_t size, uint64_t h) {
+  const uint8_t *p = static_cast<const uint8_t *>(data);
+  for (size_t i = 0; i < size; ++i) {
+    h ^= p[i];
+    h *= 1099511628211ull;
+  }
+  return h;
+}
+
+uint64_t routeCacheHash(
+    const std::vector<std::array<abm::graph::vertex_t, 2>> &odPairs,
+    const std::vector<float> &depTimes,
+    float startTimeH, float endTimeH, int rerouteIncrementMins,
+    const std::shared_ptr<abm::Graph> &graph,
+    const std::string &networkPathSP) {
+  uint64_t h = 1469598103934665603ull;
+  h = hashBytes(odPairs.data(), odPairs.size() * sizeof(odPairs[0]), h);
+  h = hashBytes(depTimes.data(), depTimes.size() * sizeof(float), h);
+  h = hashBytes(&startTimeH, sizeof(startTimeH), h);
+  h = hashBytes(&endTimeH, sizeof(endTimeH), h);
+  h = hashBytes(&rerouteIncrementMins, sizeof(rerouteIncrementMins), h);
+  const uint64_t nEdges = static_cast<uint64_t>(graph->nedges());
+  const uint64_t nVertices = static_cast<uint64_t>(graph->vertices_data_.size());
+  h = hashBytes(&nEdges, sizeof(nEdges), h);
+  h = hashBytes(&nVertices, sizeof(nVertices), h);
+  h = hashBytes(networkPathSP.data(), networkPathSP.size(), h);
+  for (const char *name : {"edges.csv", "nodes.csv"}) {
+    std::error_code ec;
+    const auto path = std::filesystem::path(networkPathSP) / name;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (!ec) h = hashBytes(&size, sizeof(size), h);
+    const auto mtime = std::filesystem::last_write_time(path, ec);
+    if (!ec) {
+      const auto ticks = static_cast<int64_t>(mtime.time_since_epoch().count());
+      h = hashBytes(&ticks, sizeof(ticks), h);
+    }
+  }
+  return h;
+}
+
+std::string routeCachePath(const std::string &networkPathSP, uint64_t hash) {
+  return networkPathSP + "route_cache_" + std::to_string(hash) + ".bin";
+}
+
+bool loadRouteCache(const std::string &path, uint64_t expectedHash,
+                    std::vector<personPath> &paths) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return false;
+  uint32_t magic = 0, version = 0;
+  uint64_t hash = 0, count = 0;
+  in.read(reinterpret_cast<char *>(&magic), sizeof(magic));
+  in.read(reinterpret_cast<char *>(&version), sizeof(version));
+  in.read(reinterpret_cast<char *>(&hash), sizeof(hash));
+  in.read(reinterpret_cast<char *>(&count), sizeof(count));
+  if (!in || magic != kRouteCacheMagic || version != kRouteCacheVersion ||
+      hash != expectedHash || count > 100000000ull) {
+    return false;
+  }
+  std::vector<personPath> loaded;
+  loaded.reserve(static_cast<size_t>(count));
+  for (uint64_t i = 0; i < count; ++i) {
+    personPath p;
+    uint32_t pathSize = 0;
+    in.read(reinterpret_cast<char *>(&p.person_id), sizeof(p.person_id));
+    in.read(reinterpret_cast<char *>(&pathSize), sizeof(pathSize));
+    if (!in || pathSize > 10000000u) return false;
+    p.pathInVertexes.resize(pathSize);
+    if (pathSize > 0) {
+      in.read(reinterpret_cast<char *>(p.pathInVertexes.data()),
+              static_cast<std::streamsize>(pathSize * sizeof(int)));
+    }
+    if (!in) return false;
+    loaded.emplace_back(std::move(p));
+  }
+  paths = std::move(loaded);
+  return true;
+}
+
+bool saveRouteCache(const std::string &path, uint64_t hash,
+                    const std::vector<personPath> &paths) {
+  const std::string tmpPath = path + ".tmp";
+  std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+  if (!out) return false;
+  const uint64_t count = paths.size();
+  out.write(reinterpret_cast<const char *>(&kRouteCacheMagic), sizeof(kRouteCacheMagic));
+  out.write(reinterpret_cast<const char *>(&kRouteCacheVersion), sizeof(kRouteCacheVersion));
+  out.write(reinterpret_cast<const char *>(&hash), sizeof(hash));
+  out.write(reinterpret_cast<const char *>(&count), sizeof(count));
+  for (const auto &p : paths) {
+    const uint32_t pathSize = static_cast<uint32_t>(p.pathInVertexes.size());
+    out.write(reinterpret_cast<const char *>(&p.person_id), sizeof(p.person_id));
+    out.write(reinterpret_cast<const char *>(&pathSize), sizeof(pathSize));
+    out.write(reinterpret_cast<const char *>(p.pathInVertexes.data()),
+              static_cast<std::streamsize>(pathSize * sizeof(int)));
+  }
+  out.close();
+  if (!out) return false;
+  std::error_code ec;
+  std::filesystem::rename(tmpPath, path, ec);
+  if (ec) {
+    std::filesystem::remove(tmpPath, ec);
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
 
 B18TrafficSimulator::B18TrafficSimulator(float _deltaTime, RoadGraph *originalRoadGraph,
     const parameters & inputSimParameters, LCUrbanMain *urbanMain) : deltaTime(_deltaTime), simParameters(inputSimParameters),
@@ -430,9 +546,32 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
       float currentBatchStartTimeSecs = startTimeSecs + increment_index * rerouteIncrementMins * 60;
       float currentBatchEndTimeSecs = startTimeSecs + (increment_index + 1) * rerouteIncrementMins * 60;
 
-      auto currentBatchPathsInVertexes = B18TrafficSP::RoutingWrapper(all_od_pairs, graph_, dep_times,
+      const bool cacheableRoute = increment_index == 0 &&
+          currentBatchEndTimeSecs >= endTimeSecs - 1e-3f;
+      uint64_t routeHash = 0;
+      std::string routeCacheFile;
+      std::vector<personPath> currentBatchPathsInVertexes;
+      bool loadedRouteCache = false;
+      if (cacheableRoute) {
+        routeHash = routeCacheHash(all_od_pairs, dep_times, startTimeH, endTimeH,
+                                   rerouteIncrementMins, graph_, networkPathSP);
+        routeCacheFile = routeCachePath(networkPathSP, routeHash);
+        loadedRouteCache = loadRouteCache(routeCacheFile, routeHash,
+                                         currentBatchPathsInVertexes) &&
+                           currentBatchPathsInVertexes.size() == all_od_pairs.size();
+        if (loadedRouteCache) {
+          std::cout << "Route cache hit: " << routeCacheFile << std::endl;
+        }
+      }
+      if (!loadedRouteCache) {
+        currentBatchPathsInVertexes = B18TrafficSP::RoutingWrapper(all_od_pairs, graph_, dep_times,
                                             currentBatchStartTimeSecs, currentBatchEndTimeSecs,
                                             (const int) increment_index, trafficVehicleVec);
+        if (cacheableRoute && saveRouteCache(routeCacheFile, routeHash,
+                                             currentBatchPathsInVertexes)) {
+          std::cout << "Route cache saved: " << routeCacheFile << std::endl;
+        }
+      }
     
       allPathsInVertexes.insert(std::end(allPathsInVertexes), std::begin(currentBatchPathsInVertexes), std::end(currentBatchPathsInVertexes));
 
