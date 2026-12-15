@@ -45,9 +45,28 @@ class LiveVizWriter {
   bool isOpen() const { return out_.is_open(); }
 
  private:
+  struct EdgeGeom {
+    double lonU = 0.0;
+    double latU = 0.0;
+    double dLon = 0.0;
+    double dLat = 0.0;
+    float invLen = 0.0f;
+    bool valid = false;
+  };
+
+  void ensureEdgeGeom(
+      const std::map<uint, std::shared_ptr<abm::Graph::Edge>>&
+          laneMapNumToEdgeDescSP);
+
   std::ofstream out_;
   std::vector<double> nodeLon_;
   std::vector<double> nodeLat_;
+  std::vector<EdgeGeom> edgeGeom_;
+  bool edgeGeomReady_ = false;
+  std::vector<int32_t> ids_;
+  std::vector<double> lons_;
+  std::vector<double> lats_;
+  std::vector<float> speeds_;
   std::vector<char> buf_;
 };
 

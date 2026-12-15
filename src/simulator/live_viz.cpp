@@ -121,44 +121,70 @@ void LiveVizWriter::writeFrame(
              laneMapNumToEdgeDescSP);
 }
 
-void LiveVizWriter::writeFrame(
-    float simTime, const std::vector<LiveVizVehicle>& vehicles,
-    const std::vector<uint>& allPathsInEdgesCUDAFormat,
+void LiveVizWriter::ensureEdgeGeom(
     const std::map<uint, std::shared_ptr<abm::Graph::Edge>>&
         laneMapNumToEdgeDescSP) {
-  if (!out_.is_open()) return;
-
-  std::vector<int32_t> ids;
-  std::vector<double> lons;
-  std::vector<double> lats;
-  std::vector<float> speeds;
-  ids.reserve(vehicles.size());
-  lons.reserve(vehicles.size());
-  lats.reserve(vehicles.size());
-  speeds.reserve(vehicles.size());
-
-  for (const LiveVizVehicle& v : vehicles) {
-    if (v.indexPathCurr >= allPathsInEdgesCUDAFormat.size()) continue;
-    const uint laneMapNum = allPathsInEdgesCUDAFormat[v.indexPathCurr];
-    auto it = laneMapNumToEdgeDescSP.find(laneMapNum);
-    if (it == laneMapNumToEdgeDescSP.end()) continue;
-    const abm::Graph::Edge& edge = *(it->second);
+  if (edgeGeomReady_) return;
+  uint maxLaneMapNum = 0;
+  for (const auto& kv : laneMapNumToEdgeDescSP) {
+    maxLaneMapNum = std::max(maxLaneMapNum, kv.first);
+  }
+  edgeGeom_.assign(static_cast<size_t>(maxLaneMapNum) + 1, EdgeGeom{});
+  for (const auto& kv : laneMapNumToEdgeDescSP) {
+    const abm::Graph::Edge& edge = *(kv.second);
     const long u = edge.first.first;
     const long w = edge.first.second;
     if (u < 0 || w < 0 || u >= static_cast<long>(nodeLon_.size()) ||
         w >= static_cast<long>(nodeLon_.size())) {
       continue;
     }
-    const float edgeLen = edge.second.length;
-    float t = edgeLen > 1e-3f ? v.posInLaneM / edgeLen : 0.0f;
-    t = std::min(1.0f, std::max(0.0f, t));
-    ids.push_back(v.id);
-    lons.push_back(nodeLon_[u] + t * (nodeLon_[w] - nodeLon_[u]));
-    lats.push_back(nodeLat_[u] + t * (nodeLat_[w] - nodeLat_[u]));
-    speeds.push_back(v.v);
+    EdgeGeom& geom = edgeGeom_[kv.first];
+    geom.lonU = nodeLon_[u];
+    geom.latU = nodeLat_[u];
+    geom.dLon = nodeLon_[w] - nodeLon_[u];
+    geom.dLat = nodeLat_[w] - nodeLat_[u];
+    geom.invLen = edge.second.length > 1e-3f
+                      ? 1.0f / edge.second.length
+                      : 0.0f;
+    geom.valid = true;
+  }
+  edgeGeomReady_ = true;
+}
+
+void LiveVizWriter::writeFrame(
+    float simTime, const std::vector<LiveVizVehicle>& vehicles,
+    const std::vector<uint>& allPathsInEdgesCUDAFormat,
+    const std::map<uint, std::shared_ptr<abm::Graph::Edge>>&
+        laneMapNumToEdgeDescSP) {
+  if (!out_.is_open()) return;
+  ensureEdgeGeom(laneMapNumToEdgeDescSP);
+
+  ids_.clear();
+  lons_.clear();
+  lats_.clear();
+  speeds_.clear();
+  if (ids_.capacity() < vehicles.size()) {
+    const size_t capacity = vehicles.size();
+    ids_.reserve(capacity);
+    lons_.reserve(capacity);
+    lats_.reserve(capacity);
+    speeds_.reserve(capacity);
   }
 
-  const uint32_t count = static_cast<uint32_t>(ids.size());
+  for (const LiveVizVehicle& v : vehicles) {
+    if (v.indexPathCurr >= allPathsInEdgesCUDAFormat.size()) continue;
+    const uint laneMapNum = allPathsInEdgesCUDAFormat[v.indexPathCurr];
+    if (laneMapNum >= edgeGeom_.size()) continue;
+    const EdgeGeom& geom = edgeGeom_[laneMapNum];
+    if (!geom.valid) continue;
+    const float t = std::min(1.0f, std::max(0.0f, v.posInLaneM * geom.invLen));
+    ids_.push_back(v.id);
+    lons_.push_back(geom.lonU + t * geom.dLon);
+    lats_.push_back(geom.latU + t * geom.dLat);
+    speeds_.push_back(v.v);
+  }
+
+  const uint32_t count = static_cast<uint32_t>(ids_.size());
   const uint32_t payloadBytes = count * (4 + 8 + 8 + 4);
   const size_t headerBytes = 4 + 4 + 8 + 4 + 4;
 
@@ -173,10 +199,10 @@ void LiveVizWriter::writeFrame(
   std::memcpy(p, &count, 4); p += 4;
   std::memcpy(p, &payloadBytes, 4); p += 4;
   if (count > 0) {
-    std::memcpy(p, ids.data(), ids.size() * 4); p += ids.size() * 4;
-    std::memcpy(p, lons.data(), lons.size() * 8); p += lons.size() * 8;
-    std::memcpy(p, lats.data(), lats.size() * 8); p += lats.size() * 8;
-    std::memcpy(p, speeds.data(), speeds.size() * 4);
+    std::memcpy(p, ids_.data(), ids_.size() * 4); p += ids_.size() * 4;
+    std::memcpy(p, lons_.data(), lons_.size() * 8); p += lons_.size() * 8;
+    std::memcpy(p, lats_.data(), lats_.size() * 8); p += lats_.size() * 8;
+    std::memcpy(p, speeds_.data(), speeds_.size() * 4);
   }
   out_.write(buf_.data(), static_cast<std::streamsize>(buf_.size()));
   out_.flush();
