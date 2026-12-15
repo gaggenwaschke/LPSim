@@ -820,6 +820,11 @@ void b18FinishCUDA(void) {
   gpuStreams = nullptr;
 }
 void b18GetDataCUDA(std::vector<LC::B18TrafficVehicle>& trafficVehicleVec, std::vector<LC::B18EdgeData> &edgesData) {
+  for (int i = 0; i < ngpus; i++) {
+    cudaSetDevice(i);
+    gpuErrchk(cudaStreamSynchronize(gpuStreams[i]));
+  }
+
   // Gather vehicles from all GPU partitions back to host
   int totalVehicles = 0;
   for (int i = 0; i < ngpus; i++) {
@@ -2374,6 +2379,11 @@ void b18SimulateTrafficCUDA(float currentTime,
         laneMapDirtyCount_d[i] + (mapToWriteShift_n[i] == 0 ? 0 : 1),
         laneMapDirtyCapacity);
     gpuErrchk(cudaPeekAtLastError());
+  }
+
+  if (ngpus == 1) {
+    peopleBench.stopMeasuring();
+    return;
   }
 
   // Barrier: wait for all simulation kernels before reading back cursors
