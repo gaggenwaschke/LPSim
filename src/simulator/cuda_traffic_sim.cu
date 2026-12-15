@@ -175,6 +175,9 @@ uint **ghostLaneCursor_d = nullptr;
 uint *ghostLaneCursor = nullptr;
 uint **laneToUpdateIndex_d = nullptr;
 uint **laneToUpdateValues_d = nullptr;
+uint **laneMapDirty_d = nullptr;
+uint **laneMapDirtyCount_d = nullptr;
+uint laneMapDirtyCapacity = 0;
 
 LC::B18IntersectionData **intersections_d = nullptr;
 uchar **trafficLights_d = nullptr;
@@ -244,6 +247,8 @@ void b18InitCUDA_n(
   ghostLaneCursor= new uint[ngpus];
   laneToUpdateIndex_d = new uint*[ngpus];
   laneToUpdateValues_d = new uint*[ngpus];
+  laneMapDirty_d = new uint*[ngpus];
+  laneMapDirtyCount_d = new uint*[ngpus];
   intersections_d  = new LC::B18IntersectionData*[ngpus];
   trafficLights_d = new uchar*[ngpus];
   vehicles_vec = new thrust::device_vector<LC::B18TrafficVehicle>*[ngpus];
@@ -367,6 +372,7 @@ void b18InitCUDA_n(
   }
   {// ghost data structure
       // size_t sizeI = edges_num * sizeof(bool);
+      laneMapDirtyCapacity = (uint)(trafficVehicleVec.size() * 2 + kGhostLaneBufferSize);
       if (firstInitialization){
       for(int i = 0; i < ngpus; i++){
         cudaSetDevice(i);
@@ -386,6 +392,9 @@ void b18InitCUDA_n(
         gpuErrchk(cudaMemset(ghostLaneCursor_d[i], 0, sizeof(uint)));   
         gpuErrchk(cudaMalloc((void **) &laneToUpdateIndex_d[i], kGhostLaneBufferSize*sizeof(uint)));
         gpuErrchk(cudaMalloc((void **) &laneToUpdateValues_d[i], kGhostLaneBufferSize*sizeof(uint)));            
+        gpuErrchk(cudaMalloc((void **) &laneMapDirty_d[i], 2ull*laneMapDirtyCapacity*sizeof(uint)));
+        gpuErrchk(cudaMalloc((void **) &laneMapDirtyCount_d[i], 2*sizeof(uint)));
+        gpuErrchk(cudaMemset(laneMapDirtyCount_d[i], 0, 2*sizeof(uint)));
       }
       
       }
@@ -766,6 +775,8 @@ void b18FinishCUDA(void) {
     cudaFree(ghostLaneCursor_d[i]);
     cudaFree(laneToUpdateIndex_d[i]);
     cudaFree(laneToUpdateValues_d[i]);
+    cudaFree(laneMapDirty_d[i]);
+    cudaFree(laneMapDirtyCount_d[i]);
     cudaFree(laneIdMapper_d[i]);
     delete vehicles_vec[i];
     delete[] trafficVehicleVec_d_gpus[i];
@@ -799,6 +810,8 @@ void b18FinishCUDA(void) {
   delete[] ghostLaneCursor;
   delete[] laneToUpdateIndex_d;
   delete[] laneToUpdateValues_d;
+  delete[] laneMapDirty_d;
+  delete[] laneMapDirtyCount_d;
   delete[] intersections_d;
   delete[] trafficLights_d;
   delete[] vehicles_vec;
@@ -1173,6 +1186,18 @@ __device__ unsigned int atomicCASUchar(unsigned char* address, unsigned char old
     return old_byte == old;
 }
 
+__device__ __forceinline__ void markLaneDirty(uint pos, uint *dirtyList, uint *dirtyCount, uint dirtyCapacity) {
+    uint idx = atomicAdd(dirtyCount, 1);
+    if (idx < dirtyCapacity) dirtyList[idx] = pos;
+}
+
+__global__ void clearDirtyLaneMap(uchar *laneMap, const uint *dirtyList, const uint *dirtyCount) {
+    uint n = *dirtyCount;
+    for (uint i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
+        laneMap[dirtyList[i]] = 0xFF;
+    }
+}
+
  // Kernel that executes on the CUDA device
 __global__ void kernel_trafficSimulation(
   int gpuIndex,
@@ -1199,7 +1224,10 @@ __global__ void kernel_trafficSimulation(
   uint* copyCursor,
   uint* removeCursor,
   uint* ghostLaneBuffer,
-  uint* ghostLaneCursor
+  uint* ghostLaneCursor,
+  uint* laneMapDirtyList,
+  uint* laneMapDirtyCount,
+  uint laneMapDirtyCapacity
   )
   {
   int p = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1340,6 +1368,7 @@ __global__ void kernel_trafficSimulation(
       uchar ifUpdate = atomicCASUchar(&laneMap[laneMapPosition2], -1, vInMpS); // if target position is empty, update vlue;
       if (ifUpdate){// update successfully
         placed = true;
+        markLaneDirty(laneMapPosition2, laneMapDirtyList, laneMapDirtyCount, laneMapDirtyCapacity);
         int initPar=vertexIdToPar_d[trafficVehicleVec[p].init_intersection];
         if(initPar!=gpuIndex){// if on ghost edge, copy lane data to init par
           int cursor = atomicAdd(ghostLaneCursor,4);
@@ -1628,6 +1657,7 @@ __global__ void kernel_trafficSimulation(
         }
     }
     laneMap[posToSample] = 0;
+    markLaneDirty(posToSample, laneMapDirtyList, laneMapDirtyCount, laneMapDirtyCapacity);
     return;
   }
 
@@ -1723,6 +1753,7 @@ __global__ void kernel_trafficSimulation(
 
       uchar ifUpdate = atomicCASUchar(&laneMap[posToSample], -1, vInMpS); // if target position is empty, update value
       if (ifUpdate){// update successfully
+        markLaneDirty(posToSample, laneMapDirtyList, laneMapDirtyCount, laneMapDirtyCapacity);
         int prePar=vertexIdToPar_d[edgesData[nextEdge_d].prevInters];
         int nextPar=vertexIdToPar_d[edgesData[nextEdge_d].nextInters];
         assert(prePar==gpuIndex);
@@ -2015,6 +2046,7 @@ __global__ void kernel_trafficSimulation(
 
     uchar ifUpdate = atomicCASUchar(&laneMap[posToSample], -1, vInMpS); // if target position is empty, update value
       if (ifUpdate){// update successfully
+        markLaneDirty(posToSample, laneMapDirtyList, laneMapDirtyCount, laneMapDirtyCapacity);
          // when we get here, the car's next intersection must be in current gpu, because we have access to nextEdge here
         int prePar=vertexIdToPar_d[edgesData[currentEdge_d].prevInters];
         int nextPar=vertexIdToPar_d[edgesData[currentEdge_d].nextInters];
@@ -2185,6 +2217,7 @@ void b18ResetPeopleLanesCUDA(uint numPeople) {
     cudaSetDevice(i);
     gpuErrchk(cudaMemset(&laneMap_d[i][0], -1, halfLaneMap_n[i]*sizeof(unsigned char)));
     gpuErrchk(cudaMemset(&laneMap_d[i][halfLaneMap_n[i]], -1, halfLaneMap_n[i]*sizeof(unsigned char)));
+    gpuErrchk(cudaMemset(laneMapDirtyCount_d[i], 0, 2*sizeof(uint)));
   }
 }
 // check whether the current index is in indices
@@ -2266,13 +2299,15 @@ void remove_task(int i, std::vector<int>& ToRemove) {
 
       }
 }
-__global__ void updateLaneMap(uchar *laneMap, uint size, uint laneMap_d_size, uint *updateLaneIndex, uint *updateLaneValues) {
+__global__ void updateLaneMap(uchar *laneMap, uint size, uint laneMap_d_size,
+    uint *updateLaneIndex, uint *updateLaneValues,
+    uint *laneMapDirtyList, uint *laneMapDirtyCount, uint laneMapDirtyCapacity) {
     int index = threadIdx.x + blockIdx.x * blockDim.x;
     if(index<size){
       assert(updateLaneValues[index] >= 0 && updateLaneValues[index] <= 255);
       assert(updateLaneIndex[index]<laneMap_d_size);
       laneMap[updateLaneIndex[index]] = static_cast<uint8_t>(updateLaneValues[index]);
-
+      markLaneDirty(updateLaneIndex[index], laneMapDirtyList, laneMapDirtyCount, laneMapDirtyCapacity);
     }
     
 }
@@ -2289,17 +2324,20 @@ void b18SimulateTrafficCUDA(float currentTime,
   // Using persistent per-GPU streams allows all memsets to execute concurrently.
   for (int i = 0; i < ngpus; i++) {
     cudaSetDevice(i);
+    uint halfIndex;
     if (readFirstMapC) {
       mapToReadShift_n[i] = 0;
       mapToWriteShift_n[i] = halfLaneMap_n[i];
-      gpuErrchk(cudaMemsetAsync(&laneMap_d[i][halfLaneMap_n[i]], 0xFF,
-                                 halfLaneMap_n[i] * sizeof(unsigned char), gpuStreams[i]));
+      halfIndex = 1;
     } else {
       mapToReadShift_n[i] = halfLaneMap_n[i];
       mapToWriteShift_n[i] = 0;
-      gpuErrchk(cudaMemsetAsync(&laneMap_d[i][0], 0xFF,
-                                 halfLaneMap_n[i] * sizeof(unsigned char), gpuStreams[i]));
+      halfIndex = 0;
     }
+    uint *dirtyList = laneMapDirty_d[i] + (size_t)halfIndex * laneMapDirtyCapacity;
+    uint *dirtyCount = laneMapDirtyCount_d[i] + halfIndex;
+    clearDirtyLaneMap<<<256, 256, 0, gpuStreams[i]>>>(laneMap_d[i], dirtyList, dirtyCount);
+    gpuErrchk(cudaMemsetAsync(dirtyCount, 0, sizeof(uint), gpuStreams[i]));
   }
   readFirstMapC = !readFirstMapC;
 
@@ -2331,7 +2369,10 @@ void b18SimulateTrafficCUDA(float currentTime,
         laneIdMapper_d[i], intersections_d[i], trafficLights_d[i],
         trafficLights_d_size[i], deltaTime, simParameters, vertexIdToPar_d[i],
         vehicleToCopy_d[i], vehicleToRemove_d[i], copyCursor_d[i],
-        removeCursor_d[i], ghostLaneBuffer_d[i], ghostLaneCursor_d[i]);
+        removeCursor_d[i], ghostLaneBuffer_d[i], ghostLaneCursor_d[i],
+        laneMapDirty_d[i] + (size_t)(mapToWriteShift_n[i] == 0 ? 0 : 1) * laneMapDirtyCapacity,
+        laneMapDirtyCount_d[i] + (mapToWriteShift_n[i] == 0 ? 0 : 1),
+        laneMapDirtyCapacity);
     gpuErrchk(cudaPeekAtLastError());
   }
 
@@ -2401,9 +2442,13 @@ void b18SimulateTrafficCUDA(float currentTime,
                             updateSize * sizeof(uint), cudaMemcpyHostToDevice));
       gpuErrchk(cudaMemcpy(laneToUpdateValues_d[i], laneUpdateVal[i].data(),
                             updateSize * sizeof(uint), cudaMemcpyHostToDevice));
+      uint halfIndex = (mapToWriteShift_n[i] == 0) ? 0 : 1;
       updateLaneMap<<<(updateSize + threadsPerBlock - 1) / threadsPerBlock, threadsPerBlock>>>(
           laneMap_d[i], updateSize, laneMap_d_size[i],
-          laneToUpdateIndex_d[i], laneToUpdateValues_d[i]);
+          laneToUpdateIndex_d[i], laneToUpdateValues_d[i],
+          laneMapDirty_d[i] + (size_t)halfIndex * laneMapDirtyCapacity,
+          laneMapDirtyCount_d[i] + halfIndex,
+          laneMapDirtyCapacity);
       gpuErrchk(cudaPeekAtLastError());
     }
   }
