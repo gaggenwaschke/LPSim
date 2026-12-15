@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "lpsim/vehicle.h"
+#include "live_viz_vehicle.h"
 #include "sp/graph.h"
 
 namespace LC {
@@ -30,6 +31,12 @@ class LiveVizWriter {
 
   void writeFrame(float simTime,
                   const std::vector<B18TrafficVehicle>& vehicles,
+                  const std::vector<uint>& allPathsInEdgesCUDAFormat,
+                  const std::map<uint, std::shared_ptr<abm::Graph::Edge>>&
+                      laneMapNumToEdgeDescSP);
+
+  void writeFrame(float simTime,
+                  const std::vector<LiveVizVehicle>& vehicles,
                   const std::vector<uint>& allPathsInEdgesCUDAFormat,
                   const std::map<uint, std::shared_ptr<abm::Graph::Edge>>&
                       laneMapNumToEdgeDescSP);

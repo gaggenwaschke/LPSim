@@ -110,6 +110,22 @@ void LiveVizWriter::writeFrame(
     const std::vector<uint>& allPathsInEdgesCUDAFormat,
     const std::map<uint, std::shared_ptr<abm::Graph::Edge>>&
         laneMapNumToEdgeDescSP) {
+  std::vector<LiveVizVehicle> compact;
+  compact.reserve(vehicles.size());
+  for (const B18TrafficVehicle& v : vehicles) {
+    if (v.active != 1) continue;
+    compact.push_back({static_cast<int32_t>(v.id), v.indexPathCurr,
+                       v.posInLaneM, v.v});
+  }
+  writeFrame(simTime, compact, allPathsInEdgesCUDAFormat,
+             laneMapNumToEdgeDescSP);
+}
+
+void LiveVizWriter::writeFrame(
+    float simTime, const std::vector<LiveVizVehicle>& vehicles,
+    const std::vector<uint>& allPathsInEdgesCUDAFormat,
+    const std::map<uint, std::shared_ptr<abm::Graph::Edge>>&
+        laneMapNumToEdgeDescSP) {
   if (!out_.is_open()) return;
 
   std::vector<int32_t> ids;
@@ -121,8 +137,7 @@ void LiveVizWriter::writeFrame(
   lats.reserve(vehicles.size());
   speeds.reserve(vehicles.size());
 
-  for (const B18TrafficVehicle& v : vehicles) {
-    if (v.active != 1) continue;
+  for (const LiveVizVehicle& v : vehicles) {
     if (v.indexPathCurr >= allPathsInEdgesCUDAFormat.size()) continue;
     const uint laneMapNum = allPathsInEdgesCUDAFormat[v.indexPathCurr];
     auto it = laneMapNumToEdgeDescSP.find(laneMapNum);
@@ -137,7 +152,7 @@ void LiveVizWriter::writeFrame(
     const float edgeLen = edge.second.length;
     float t = edgeLen > 1e-3f ? v.posInLaneM / edgeLen : 0.0f;
     t = std::min(1.0f, std::max(0.0f, t));
-    ids.push_back(static_cast<int32_t>(v.id));
+    ids.push_back(v.id);
     lons.push_back(nodeLon_[u] + t * (nodeLon_[w] - nodeLon_[u]));
     lats.push_back(nodeLat_[u] + t * (nodeLat_[w] - nodeLat_[u]));
     speeds.push_back(v.v);

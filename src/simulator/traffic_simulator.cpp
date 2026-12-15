@@ -535,7 +535,7 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
     std::cerr << "Starting simulation ..." << std::endl;
     std::vector<uint> allPathsInEdgesCUDAFormat;
     std::unique_ptr<LiveVizWriter> liveVizWriter;
-    std::vector<B18TrafficVehicle> liveVizSnapshot;
+    std::vector<LiveVizVehicle> liveVizSnapshot;
     float nextLiveVizFrameT = startTimeSecs;
     LiveVizPacer liveVizPacer(liveVizMaxFps);
     const auto liveVizClockStart = std::chrono::steady_clock::now();
@@ -647,7 +647,7 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
             const double nowS = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - liveVizClockStart).count();
             if (liveVizPacer.shouldEmit(nowS)) {
-              b18GetDataCUDA(liveVizSnapshot, edgesData);
+              b18GetLiveVizDataCUDA(liveVizSnapshot);
               liveVizWriter->writeFrame(currentTime, liveVizSnapshot,
                                         allPathsInEdgesCUDAFormat,
                                         laneMapNumToEdgeDescSP);

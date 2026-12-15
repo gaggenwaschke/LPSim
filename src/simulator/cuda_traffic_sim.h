@@ -11,6 +11,7 @@
 
 #include "lpsim/vehicle.h"
 #include "lpsim/edge_data.h"
+#include "live_viz_vehicle.h"
 #include <vector>
 
 
@@ -46,6 +47,7 @@ extern void b18updateStructuresCUDA_n(const std::vector<int>& vertexIdToPar,std:
                                     std::vector<LC::B18EdgeData> edgesData[],
                                     std::vector<personPath> allPathsInVertexes);
 extern void b18GetDataCUDA(std::vector<LC::B18TrafficVehicle> &trafficVehicleVec, std::vector<LC::B18EdgeData> &edgesData);
+extern void b18GetLiveVizDataCUDA(std::vector<LC::LiveVizVehicle> &vehicles);
 extern void b18GetSampleTrafficCUDA(std::vector<float>& accSpeedPerLinePerTimeInterval, 
                                 std::vector<float>& numVehPerLinePerTimeInterval);
 extern void b18FinishCUDA(void); // free memory

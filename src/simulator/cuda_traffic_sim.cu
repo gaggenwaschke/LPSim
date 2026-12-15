@@ -18,6 +18,7 @@
 #include <thrust/copy.h>
 #include "lpsim/vehicle.h"
 #include "lpsim/edge_data.h"
+#include "live_viz_vehicle.h"
 #include <vector>
 #include <iostream>
 #include <cstring>
@@ -178,6 +179,16 @@ uint **laneToUpdateValues_d = nullptr;
 uint **laneMapDirty_d = nullptr;
 uint **laneMapDirtyCount_d = nullptr;
 uint laneMapDirtyCapacity = 0;
+
+LC::LiveVizVehicle *liveVizVehicles_d = nullptr;
+uint *liveVizCount_d = nullptr;
+uint liveVizCapacity = 0;
+
+__global__ void kernel_compactLiveViz(
+    const LC::B18TrafficVehicle * __restrict__ vehicles,
+    uint numPeople,
+    LC::LiveVizVehicle * __restrict__ out,
+    uint * __restrict__ count);
 
 LC::B18IntersectionData **intersections_d = nullptr;
 uchar **trafficLights_d = nullptr;
@@ -758,6 +769,11 @@ void b18updateStructuresCUDA_n(const std::vector<int>& vertexIdToPar,std::vector
 
 void b18FinishCUDA(void) {
   cudaFree(trafficVehicleVec_d);
+  cudaFree(liveVizVehicles_d);
+  cudaFree(liveVizCount_d);
+  liveVizVehicles_d = nullptr;
+  liveVizCount_d = nullptr;
+  liveVizCapacity = 0;
   for (int i = 0; i < ngpus; i++) {
     cudaSetDevice(i);
     if (gpuStreams) cudaStreamDestroy(gpuStreams[i]);
@@ -852,6 +868,55 @@ void b18GetDataCUDA(std::vector<LC::B18TrafficVehicle>& trafficVehicleVec, std::
         return a.id == b.id;
       });
   trafficVehicleVec.erase(newEnd, trafficVehicleVec.end());
+}
+
+void b18GetLiveVizDataCUDA(std::vector<LC::LiveVizVehicle>& vehicles) {
+  if (ngpus == 1) {
+    cudaSetDevice(0);
+    const uint numPeople = vehicles_vec[0]->size();
+    if (!liveVizCount_d) {
+      gpuErrchk(cudaMalloc(&liveVizCount_d, sizeof(uint)));
+    }
+    if (numPeople > liveVizCapacity) {
+      if (liveVizVehicles_d) cudaFree(liveVizVehicles_d);
+      gpuErrchk(cudaMalloc(&liveVizVehicles_d,
+                           numPeople * sizeof(LC::LiveVizVehicle)));
+      liveVizCapacity = numPeople;
+    }
+    if (numPeople == 0) {
+      vehicles.clear();
+      return;
+    }
+
+    LC::B18TrafficVehicle *vehiclesPtr =
+        thrust::raw_pointer_cast(vehicles_vec[0]->data());
+    gpuErrchk(cudaMemsetAsync(liveVizCount_d, 0, sizeof(uint), gpuStreams[0]));
+    kernel_compactLiveViz<<<(numPeople + 255) / 256, 256, 0, gpuStreams[0]>>>(
+        vehiclesPtr, numPeople, liveVizVehicles_d, liveVizCount_d);
+    gpuErrchk(cudaPeekAtLastError());
+
+    uint count = 0;
+    vehicles.resize(numPeople);
+    gpuErrchk(cudaMemcpyAsync(vehicles.data(), liveVizVehicles_d,
+                              numPeople * sizeof(LC::LiveVizVehicle),
+                              cudaMemcpyDeviceToHost, gpuStreams[0]));
+    gpuErrchk(cudaMemcpyAsync(&count, liveVizCount_d, sizeof(uint),
+                              cudaMemcpyDeviceToHost, gpuStreams[0]));
+    gpuErrchk(cudaStreamSynchronize(gpuStreams[0]));
+    vehicles.resize(count);
+    return;
+  }
+
+  // Multi-GPU keeps the existing full gather so ghost copies are deduplicated.
+  std::vector<LC::B18TrafficVehicle> full;
+  std::vector<LC::B18EdgeData> unusedEdges;
+  b18GetDataCUDA(full, unusedEdges);
+  vehicles.clear();
+  for (const LC::B18TrafficVehicle &v : full) {
+    if (v.active != 1) continue;
+    vehicles.push_back({static_cast<int32_t>(v.id), v.indexPathCurr,
+                        v.posInLaneM, v.v});
+  }
 }
 
 
@@ -1194,6 +1259,19 @@ __device__ unsigned int atomicCASUchar(unsigned char* address, unsigned char old
 __device__ __forceinline__ void markLaneDirty(uint pos, uint *dirtyList, uint *dirtyCount, uint dirtyCapacity) {
     uint idx = atomicAdd(dirtyCount, 1);
     if (idx < dirtyCapacity) dirtyList[idx] = pos;
+}
+
+__global__ void kernel_compactLiveViz(
+    const LC::B18TrafficVehicle * __restrict__ vehicles,
+    uint numPeople,
+    LC::LiveVizVehicle * __restrict__ out,
+    uint * __restrict__ count) {
+  const uint i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= numPeople) return;
+  const LC::B18TrafficVehicle &v = vehicles[i];
+  if (v.active != 1) return;
+  const uint slot = atomicAdd(count, 1u);
+  out[slot] = {static_cast<int32_t>(v.id), v.indexPathCurr, v.posInLaneM, v.v};
 }
 
 __global__ void clearDirtyLaneMap(uchar *laneMap, const uint *dirtyList, const uint *dirtyCount) {
