@@ -114,6 +114,20 @@ For C++ tests, build inside the CUDA development image (or a native toolchain
 matching the Dockerfile) and run `ctest --test-dir build -R live_viz_format`
 or `./build/test_live_viz`.
 
+## Performance Notes
+
+Static CH routing results are cached under the active network directory as
+`route_cache_<hash>.bin`. The hash covers the OD pairs, departure times,
+simulation window, reroute interval, and network files, so changing demand or
+network data automatically invalidates the cache. Delete the cache files to
+force a recompute. When running in Docker, mount the network directory if you
+want the cache to persist between containers; if the directory is read-only the
+cache is simply skipped.
+
+Traffic signals only change every 20 simulated seconds. For networks without
+UAM/vertiport edges, LPSim skips the intersection-update kernel between signal
+events.
+
 ## Generate a Custom OpenStreetMap Network
 
 With Python 3.10 or newer, install the optional network-generation dependencies,
