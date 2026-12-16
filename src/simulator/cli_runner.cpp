@@ -16,6 +16,8 @@
 #include "network_loader.h"
 #include "lpsim/accessibility.h"
 #include <stdexcept>
+#include <algorithm>
+#include <cmath>
 
 #ifdef B18_RUN_WITH_GUI
 #include "test_simple_road.h"
@@ -99,9 +101,9 @@ void B18CommandLineVersion::runB18Simulation() {
     throw std::invalid_argument("Invalid reroute increment value.");
   } else if (rerouteIncrementMins == 0) {
     // rerouteIncrementMins of 0 means static routing.
-    // We set the rerouteIncrement as the maximum possible, so it only routes once
+    // Round up so the static route covers the complete simulation window.
     float totalMinsSimulation = (endSimulationH - startSimulationH) * 60;
-    rerouteIncrementMins = int(totalMinsSimulation);
+    rerouteIncrementMins = std::max(1, static_cast<int>(std::ceil(totalMinsSimulation)));
     std::cout << "Since the reroute increment is 0, static routing will be used." << std::endl;
   } else {
     std::cout << "Rerouting every " << rerouteIncrementMins << " minutes" << std::endl;

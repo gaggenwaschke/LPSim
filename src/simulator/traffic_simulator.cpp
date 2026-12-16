@@ -553,7 +553,9 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
       updateEdgeImpedances(graph_, increment_index);
       
       float currentBatchStartTimeSecs = startTimeSecs + increment_index * rerouteIncrementMins * 60;
-      float currentBatchEndTimeSecs = startTimeSecs + (increment_index + 1) * rerouteIncrementMins * 60;
+      float currentBatchEndTimeSecs = std::min(
+          endTimeSecs,
+          startTimeSecs + (increment_index + 1) * rerouteIncrementMins * 60);
 
       const bool cacheableRoute = increment_index == 0 &&
           currentBatchEndTimeSecs >= endTimeSecs - 1e-3f;
@@ -722,9 +724,13 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
       totalCO += trafficVehicleVec[p].co;
     }
 
-    avgTravelTime = (totalNumSteps * deltaTime) / (trafficVehicleVec.size() * 60.0f); //in min
+    const float numVehicles = static_cast<float>(trafficVehicleVec.size());
+    avgTravelTime = numVehicles > 0.0f
+                        ? (totalNumSteps * deltaTime) / (numVehicles * 60.0f)
+                        : 0.0f;
+    const float avgCO = numVehicles > 0.0f ? totalCO / numVehicles : 0.0f;
     printf("Total num steps %.1f Avg %.2f min Avg CO %.2f\nSimulation time = %d ms\n",
-            totalNumSteps, avgTravelTime, totalCO / trafficVehicleVec.size(),
+            totalNumSteps, avgTravelTime, avgCO,
             (int)timer.elapsed());
 
     Benchmarker fileOutput("File_output", true);
@@ -2294,9 +2300,11 @@ void B18TrafficSimulator::simulateInCPU(float startTimeH, float endTimeH) {
       totalCO += trafficVehicleVec[p].co;
     }
 
-    avgTravelTime = (totalNumSteps) / (trafficVehicleVec.size() * 60.0f); //in min
+    const float numVehicles = static_cast<float>(trafficVehicleVec.size());
+    avgTravelTime = numVehicles > 0.0f ? totalNumSteps / (numVehicles * 60.0f) : 0.0f;
+    const float avgCO = numVehicles > 0.0f ? totalCO / numVehicles : 0.0f;
     printf("(Count %d) Total num steps %u Avg %f min Avg CO %f. Calculated in %d ms\n",
-           count, totalNumSteps, avgTravelTime, totalCO / trafficVehicleVec.size(),
+           count, totalNumSteps, avgTravelTime, avgCO,
            (int)timer.elapsed());
   }
 
@@ -3233,4 +3241,3 @@ void B18TrafficLightRender::getInterpolated(uchar newTrafficLight,
 }//
 
 }
-
