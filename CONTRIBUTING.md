@@ -69,6 +69,9 @@ LPSIM_DOCKER_IMAGE=lpsim python3 -m pytest tests/test_simulation_correctness.py 
 # Or use a locally built simulator binary
 LPSIM_SIMULATOR_BIN=build/lpsim python3 -m pytest tests/test_simulation_correctness.py -q
 
+# Opt-in benchmark (timings are recorded manually; they are not test thresholds)
+LPSIM_DOCKER_IMAGE=lpsim tests/bench_baseline.sh --runs 3
+
 # Generate test demand
 python3 tools/generate_demand.py --network data/networks/sf_bay_area --num-trips 1000
 
@@ -81,6 +84,8 @@ selection, trip completion, departure/end-time boundaries, empty demand, and
 live-visualization segment IDs. They check functional outputs only. Set either
 `LPSIM_DOCKER_IMAGE` or `LPSIM_SIMULATOR_BIN` to enable them; otherwise they
 are skipped so host-only test runs do not require a GPU.
+The opt-in benchmark and its results log are documented in
+`tests/BENCHMARK_RESULTS.md`.
 
 To try the live visualizer, enable `LIVE_VIZ=true` in
 `data/command_line_options.ini` (SP routing only) and follow the instructions in

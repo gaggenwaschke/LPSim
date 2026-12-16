@@ -119,6 +119,9 @@ For C++ tests, build inside the CUDA development image (or a native toolchain
 matching the Dockerfile) and run `ctest --test-dir build -R live_viz_format`
 or `./build/test_live_viz`.
 
+For an opt-in GPU benchmark and a contributor log for recording version/setup
+and measured times, see [`tests/BENCHMARK_RESULTS.md`](tests/BENCHMARK_RESULTS.md).
+
 ## Performance Notes
 
 Static CH routing results are cached under the active network directory as
