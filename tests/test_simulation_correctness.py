@@ -29,6 +29,8 @@ def _write_scenario(
     *,
     end_hour: float = 6.0,
     live_viz: bool = False,
+    num_gpus: int = 1,
+    partitions: list[int] | None = None,
 ) -> Path:
     network = root / "data" / "networks" / "correctness"
     network.mkdir(parents=True)
@@ -51,6 +53,11 @@ def _write_scenario(
         writer = csv.writer(stream)
         writer.writerow(["dep_time", "origin", "destination"])
         writer.writerows(trips)
+    if partitions is not None:
+        (network / "partitions.txt").write_text(
+            "".join(f"{partition}\n" for partition in partitions),
+            encoding="utf-8",
+        )
 
     options = root / "data" / "command_line_options.ini"
     options.parent.mkdir(parents=True, exist_ok=True)
@@ -73,7 +80,7 @@ def _write_scenario(
                 "OD_DEMAND_FILENAME=od_demand.csv",
                 "SHOW_BENCHMARKS=false",
                 "REROUTE_INCREMENT=0",
-                "NUM_GPUS=1",
+                f"NUM_GPUS={num_gpus}",
                 f"LIVE_VIZ={'true' if live_viz else 'false'}",
                 "LIVE_VIZ_FILE=live_frames.lpf",
                 "LIVE_VIZ_INTERVAL_S=5",
@@ -133,6 +140,28 @@ def _run_simulation(root: Path) -> str:
 def _read_rows(path: Path) -> list[dict[str, str]]:
     with path.open(newline="", encoding="utf-8") as stream:
         return list(csv.DictReader(stream))
+
+
+def _visible_gpu_count() -> int:
+    cuda_visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if cuda_visible_devices is not None:
+        devices = [
+            device for device in cuda_visible_devices.split(",") if device.strip()
+        ]
+        if not devices or devices == ["-1"]:
+            return 0
+        return len(devices)
+
+    nvidia_smi = shutil.which("nvidia-smi")
+    if nvidia_smi is None:
+        return 0
+    result = subprocess.run(
+        [nvidia_smi, "--query-gpu=index", "--format=csv,noheader"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return len([line for line in result.stdout.splitlines() if line.strip()])
 
 
 def _diamond_network() -> tuple[
@@ -248,3 +277,54 @@ def test_live_viz_emits_only_known_occupied_segments(tmp_path: Path) -> None:
     }
     assert occupied_ids
     assert occupied_ids <= {edge[0] for edge in edges}
+
+
+def test_two_gpu_partition_preserves_single_gpu_trip_outcomes(tmp_path: Path) -> None:
+    """Check the paper's GPU-count consistency claim across a ghost-zone edge."""
+    if _visible_gpu_count() < 2:
+        pytest.skip("the cross-GPU consistency check requires two visible GPUs")
+
+    nodes = [
+        (0, -122.40, 37.70),
+        (1, -122.39, 37.70),
+        (2, -122.38, 37.70),
+        (3, -122.37, 37.70),
+    ]
+    edges = [
+        (100, 0, 1, 100.0, 1, 30.0),
+        (101, 1, 2, 100.0, 1, 30.0),
+        (102, 2, 3, 100.0, 1, 30.0),
+    ]
+    trips = [(18000.0, 0, 3), (18005.0, 0, 3)]
+    single_root = tmp_path / "single_gpu"
+    multi_root = tmp_path / "two_gpus"
+    _write_scenario(single_root, nodes, edges, trips)
+    _write_scenario(
+        multi_root,
+        nodes,
+        edges,
+        trips,
+        num_gpus=2,
+        partitions=[0, 0, 1, 1],
+    )
+
+    _run_simulation(single_root)
+    _run_simulation(multi_root)
+
+    single_people = _read_rows(single_root / "0_people5to6.csv")
+    multi_people = _read_rows(multi_root / "0_people5to6.csv")
+    assert len(single_people) == len(multi_people) == len(trips)
+    for single, multi in zip(single_people, multi_people, strict=True):
+        assert single["p"] == multi["p"]
+        assert int(single["active"]) == int(multi["active"]) == 2
+        assert int(single["path_length_cpu"]) == int(multi["path_length_cpu"]) == 3
+        assert float(single["distance"]) == pytest.approx(300.0)
+        assert float(multi["distance"]) == pytest.approx(300.0)
+
+    single_routes = (
+        (single_root / "0_route5to6.csv").read_text(encoding="utf-8").splitlines()
+    )
+    multi_routes = (
+        (multi_root / "0_route5to6.csv").read_text(encoding="utf-8").splitlines()
+    )
+    assert single_routes == multi_routes

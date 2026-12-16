@@ -81,9 +81,11 @@ docker run --gpus all --rm lpsim ./build/lpsim
 
 The simulation correctness cases use small generated networks and check route
 selection, trip completion, departure/end-time boundaries, empty demand, and
-live-visualization segment IDs. They check functional outputs only. Set either
-`LPSIM_DOCKER_IMAGE` or `LPSIM_SIMULATOR_BIN` to enable them; otherwise they
-are skipped so host-only test runs do not require a GPU.
+live-visualization segment IDs. When two GPUs are visible, an additional case
+compares trip outcomes across a partition boundary with single-GPU results.
+They check functional outputs only. Set either `LPSIM_DOCKER_IMAGE` or
+`LPSIM_SIMULATOR_BIN` to enable them; otherwise they are skipped so host-only
+test runs do not require a GPU.
 The opt-in benchmark and its results log are documented in
 `tests/BENCHMARK_RESULTS.md`.
 
