@@ -30,5 +30,9 @@ and any other relevant setup in the notes so results can be compared later.
 
 | Date (UTC) | LPSim commit | Backend / build flags | GPU / driver | CUDA / compiler | Run | Simulation time (ms) | End-to-end time (s) | Notes |
 |---|---|---|---|---|---:|---:|---:|---|
-| 2026-12-16 | cba537d-dirty | `lpsim:correctness`; `75-real;75-virtual`, `-O3 -w -march=native` | RTX 2070 / 620.73.04 | CUDA 13.5.79 / GNU 15.2 | 1 | 9487 | 18.573 | 5,000 trips; one-run smoke measurement |
+| 2026-12-16 | `9d4019e` | `lpsim:benchmark-9d4019e`; `75-real;75-virtual`; `-O3 -w -march=native` | RTX 2070 / 620.73.04 | CUDA 13.5.79 / GNU 15.2 | 1 | 15695 | 25.781 | 5,000 trips; fresh route cache |
+| 2026-12-16 | `9d4019e` | `lpsim:benchmark-9d4019e`; `75-real;75-virtual`; `-O3 -w -march=native` | RTX 2070 / 620.73.04 | CUDA 13.5.79 / GNU 15.2 | 2 | 16063 | 25.683 | 5,000 trips; fresh route cache |
+| 2026-12-16 | `9d4019e` | `lpsim:benchmark-9d4019e`; `75-real;75-virtual`; `-O3 -w -march=native` | RTX 2070 / 620.73.04 | CUDA 13.5.79 / GNU 15.2 | 3 | 13271 | 22.590 | 5,000 trips; fresh route cache |
 | YYYY-MM-DD |  |  |  |  | 1 |  |  |  |
+
+Median for the three recorded runs: **15,695 ms simulator time** and **25.683 s end-to-end**.
