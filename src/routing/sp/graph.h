@@ -32,6 +32,7 @@ namespace abm {
     float lanes;
     float max_speed_limit_mps; // meters per second
     abm::graph::weight_t weight;
+    int edge_id = 0; // network uniqueid, used by live visualization
   };
 
 //! \brief Graph class to store vertices and edge and compute shortest path

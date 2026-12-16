@@ -96,10 +96,13 @@ python3 viz/live_server.py \
 `viz/live_server.py` tails the frame file while the simulation runs and streams
 raw binary `.lpf` frames over HTTP to the deck.gl/MapLibre page in
 `viz/live.html`; the browser parses the frames directly without a JSON
-round-trip. `--max-fps` caps stream updates (`0` = unlimited); the page
-coalesces incoming frames and caps deck.gl rendering at 30 FPS by default.
-Override the browser cap with `?maxFps=15` (or `?maxFps=0` for unlimited).
-The frame format is documented in `viz/frame_format.py`.
+round-trip. The page colors road segments by the average speed of vehicles on
+them (keyed by `edges.csv` `uniqueid`); segments with no active vehicles are
+omitted from each frame and stay at the 0 m/s color. `--max-fps` caps stream
+updates (`0` = unlimited); the page coalesces incoming frames and caps deck.gl
+rendering at 30 FPS by default. Override the browser cap with `?maxFps=15` (or
+`?maxFps=0` for unlimited). The version 2 frame format is documented in
+`viz/frame_format.py`.
 
 ## Development and Tests
 

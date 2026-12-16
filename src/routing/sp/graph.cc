@@ -12,6 +12,10 @@ inline void abm::Graph::add_edge(const graph::vertex_t vertex_from, const graph:
   newEdgeProperties.max_speed_limit_mps = max_speed_limit_mps;
   newEdgeProperties.lanes = lanes;
   newEdgeProperties.weight = length / max_speed_limit_mps;
+  newEdgeProperties.edge_id =
+      edgeid == std::numeric_limits<abm::graph::vertex_t>::max()
+          ? static_cast<int>(this->edgeid_)
+          : static_cast<int>(edgeid);
 
   graph::vertex_t vertex1, vertex2;
   if (this->directed_) {

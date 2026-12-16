@@ -5,23 +5,8 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
-#include <sstream>
 
 namespace LC {
-
-namespace {
-
-std::vector<std::string> splitCsv(const std::string& line) {
-  std::vector<std::string> fields;
-  std::stringstream ss(line);
-  std::string field;
-  while (std::getline(ss, field, ',')) {
-    fields.push_back(field);
-  }
-  return fields;
-}
-
-}  // namespace
 
 LiveVizPacer::LiveVizPacer(float maxFps)
     : minIntervalS_(maxFps > 0.0f ? 1.0 / static_cast<double>(maxFps) : 0.0) {}
@@ -36,72 +21,13 @@ bool LiveVizPacer::shouldEmit(double nowSeconds) {
 
 bool LiveVizWriter::open(const std::string& networkPath,
                          const std::string& outPath) {
-  const std::string nodeFileName = networkPath + "nodes.csv";
-  std::ifstream nodes(nodeFileName);
-  if (!nodes) {
-    std::cerr << "LiveViz: cannot open " << nodeFileName << std::endl;
-    return false;
-  }
-
-  std::string header;
-  std::getline(nodes, header);
-  const std::vector<std::string> headerFields = splitCsv(header);
-  int osmidCol = -1, xCol = -1, yCol = -1, indexCol = -1;
-  for (int i = 0; i < static_cast<int>(headerFields.size()); ++i) {
-    const std::string& h = headerFields[i];
-    if (h == "osmid") osmidCol = i;
-    else if (h == "x") xCol = i;
-    else if (h == "y") yCol = i;
-    else if (h == "index") indexCol = i;
-  }
-  if (xCol < 0 || yCol < 0) {
-    std::cerr << "LiveViz: nodes.csv missing x/y columns" << std::endl;
-    return false;
-  }
-
-  long maxIndex = -1;
-  struct Row {
-    long idx;
-    double lon, lat;
-  };
-  std::vector<Row> rows;
-  std::string line;
-  long autoIndex = 0;
-  while (std::getline(nodes, line)) {
-    if (line.empty()) continue;
-    const std::vector<std::string> f = splitCsv(line);
-    if (static_cast<int>(f.size()) <= std::max(xCol, yCol)) continue;
-    Row r;
-    r.lon = std::stod(f[xCol]);
-    r.lat = std::stod(f[yCol]);
-    if (indexCol >= 0 && static_cast<int>(f.size()) > indexCol &&
-        !f[indexCol].empty()) {
-      r.idx = std::stol(f[indexCol]);
-    } else {
-      r.idx = autoIndex;
-    }
-    ++autoIndex;
-    maxIndex = std::max(maxIndex, r.idx);
-    rows.push_back(r);
-  }
-  if (rows.empty()) {
-    std::cerr << "LiveViz: no nodes in " << nodeFileName << std::endl;
-    return false;
-  }
-
-  nodeLon_.assign(maxIndex + 1, 0.0);
-  nodeLat_.assign(maxIndex + 1, 0.0);
-  for (const Row& r : rows) {
-    nodeLon_[r.idx] = r.lon;
-    nodeLat_[r.idx] = r.lat;
-  }
-
+  (void)networkPath;
   out_.open(outPath, std::ios::out | std::ios::trunc);
   if (!out_) {
     std::cerr << "LiveViz: cannot open output file " << outPath << std::endl;
     return false;
   }
-  std::cout << "LiveViz: writing frames to " << outPath << std::endl;
+  std::cout << "LiveViz: writing segment frames to " << outPath << std::endl;
   return true;
 }
 
@@ -130,22 +56,13 @@ void LiveVizWriter::ensureEdgeGeom(
     maxLaneMapNum = std::max(maxLaneMapNum, kv.first);
   }
   edgeGeom_.assign(static_cast<size_t>(maxLaneMapNum) + 1, EdgeGeom{});
+  edgeSpeedSum_.assign(static_cast<size_t>(maxLaneMapNum) + 1, 0.0f);
+  edgeCount_.assign(static_cast<size_t>(maxLaneMapNum) + 1, 0);
   for (const auto& kv : laneMapNumToEdgeDescSP) {
     const abm::Graph::Edge& edge = *(kv.second);
-    const long u = edge.first.first;
-    const long w = edge.first.second;
-    if (u < 0 || w < 0 || u >= static_cast<long>(nodeLon_.size()) ||
-        w >= static_cast<long>(nodeLon_.size())) {
-      continue;
-    }
+    if (edge.second.edge_id < 0) continue;
     EdgeGeom& geom = edgeGeom_[kv.first];
-    geom.lonU = nodeLon_[u];
-    geom.latU = nodeLat_[u];
-    geom.dLon = nodeLon_[w] - nodeLon_[u];
-    geom.dLat = nodeLat_[w] - nodeLat_[u];
-    geom.invLen = edge.second.length > 1e-3f
-                      ? 1.0f / edge.second.length
-                      : 0.0f;
+    geom.edgeId = static_cast<uint32_t>(edge.second.edge_id);
     geom.valid = true;
   }
   edgeGeomReady_ = true;
@@ -159,16 +76,9 @@ void LiveVizWriter::writeFrame(
   if (!out_.is_open()) return;
   ensureEdgeGeom(laneMapNumToEdgeDescSP);
 
-  ids_.clear();
-  lons_.clear();
-  lats_.clear();
-  speeds_.clear();
-  if (ids_.capacity() < vehicles.size()) {
-    const size_t capacity = vehicles.size();
-    ids_.reserve(capacity);
-    lons_.reserve(capacity);
-    lats_.reserve(capacity);
-    speeds_.reserve(capacity);
+  activeEdges_.clear();
+  if (activeEdges_.capacity() < vehicles.size()) {
+    activeEdges_.reserve(vehicles.size());
   }
 
   for (const LiveVizVehicle& v : vehicles) {
@@ -177,21 +87,30 @@ void LiveVizWriter::writeFrame(
     if (laneMapNum >= edgeGeom_.size()) continue;
     const EdgeGeom& geom = edgeGeom_[laneMapNum];
     if (!geom.valid) continue;
-    const float t = std::min(1.0f, std::max(0.0f, v.posInLaneM * geom.invLen));
-    ids_.push_back(v.id);
-    lons_.push_back(geom.lonU + t * geom.dLon);
-    lats_.push_back(geom.latU + t * geom.dLat);
-    speeds_.push_back(v.v);
+    if (edgeCount_[laneMapNum] == 0) activeEdges_.push_back(laneMapNum);
+    edgeCount_[laneMapNum] += 1;
+    edgeSpeedSum_[laneMapNum] += std::max(0.0f, v.v);
   }
 
-  const uint32_t count = static_cast<uint32_t>(ids_.size());
-  const uint32_t payloadBytes = count * (4 + 8 + 8 + 4);
+  const uint32_t count = static_cast<uint32_t>(activeEdges_.size());
+  segmentIds_.resize(count);
+  segmentSpeeds_.resize(count);
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint laneMapNum = activeEdges_[i];
+    segmentIds_[i] = edgeGeom_[laneMapNum].edgeId;
+    segmentSpeeds_[i] =
+        edgeSpeedSum_[laneMapNum] / static_cast<float>(edgeCount_[laneMapNum]);
+    edgeCount_[laneMapNum] = 0;
+    edgeSpeedSum_[laneMapNum] = 0.0f;
+  }
+
+  const uint32_t payloadBytes = count * (4 + 4);
   const size_t headerBytes = 4 + 4 + 8 + 4 + 4;
 
   buf_.resize(headerBytes + payloadBytes);
   char* p = buf_.data();
   const uint32_t magic = 0x5653504C;  // 'LPSV' little-endian
-  const uint32_t version = 1;
+  const uint32_t version = 2;
   const double t64 = static_cast<double>(simTime);
   std::memcpy(p, &magic, 4); p += 4;
   std::memcpy(p, &version, 4); p += 4;
@@ -199,10 +118,9 @@ void LiveVizWriter::writeFrame(
   std::memcpy(p, &count, 4); p += 4;
   std::memcpy(p, &payloadBytes, 4); p += 4;
   if (count > 0) {
-    std::memcpy(p, ids_.data(), ids_.size() * 4); p += ids_.size() * 4;
-    std::memcpy(p, lons_.data(), lons_.size() * 8); p += lons_.size() * 8;
-    std::memcpy(p, lats_.data(), lats_.size() * 8); p += lats_.size() * 8;
-    std::memcpy(p, speeds_.data(), speeds_.size() * 4);
+    std::memcpy(p, segmentIds_.data(), segmentIds_.size() * 4);
+    p += segmentIds_.size() * 4;
+    std::memcpy(p, segmentSpeeds_.data(), segmentSpeeds_.size() * 4);
   }
   out_.write(buf_.data(), static_cast<std::streamsize>(buf_.size()));
   out_.flush();

@@ -12,6 +12,9 @@ from frame_format import (
     FRAME_HEADER,
     FRAME_MAGIC,
     FRAME_VERSION,
+    FRAME_VERSION_SEGMENTS,
+    FRAME_VERSION_VEHICLES,
+    SEGMENT_BYTES,
     VEHICLE_BYTES,
     FrameDecoder,
     RawFrameScanner,
@@ -24,13 +27,20 @@ GOLDEN_FRAME = bytes.fromhex(
     "0000b04000004841"
 )
 GOLDEN_EMPTY = bytes.fromhex("4c50535601000000000000000099d1400000000000000000")
+# Golden segment frame shared with tests/test_live_viz.cpp: two occupied
+# segments at t=18010.0 (ids 100/200, average speeds 8.0/12.5 m/s).
+GOLDEN_SEGMENT_FRAME = bytes.fromhex(
+    "4c50535602000000000000008096d140020000001000000064000000c8000000"
+    "0000004100004841"
+)
+GOLDEN_SEGMENT_EMPTY = bytes.fromhex("4c50535602000000000000000099d1400000000000000000")
 
 
 def encode_frame(t, ids, lons, lats, speeds):
     count = len(ids)
     assert len(lons) == len(lats) == len(speeds) == count
     header = FRAME_HEADER.pack(
-        FRAME_MAGIC, FRAME_VERSION, t, count, count * VEHICLE_BYTES
+        FRAME_MAGIC, FRAME_VERSION_VEHICLES, t, count, count * VEHICLE_BYTES
     )
     if count == 0:
         return header
@@ -43,11 +53,26 @@ def encode_frame(t, ids, lons, lats, speeds):
     return header + payload
 
 
+def encode_segment_frame(t, edge_ids, speeds):
+    count = len(edge_ids)
+    assert len(speeds) == count
+    header = FRAME_HEADER.pack(
+        FRAME_MAGIC, FRAME_VERSION_SEGMENTS, t, count, count * SEGMENT_BYTES
+    )
+    if count == 0:
+        return header
+    payload = struct.pack(f"<{count}I", *edge_ids) + struct.pack(f"<{count}f", *speeds)
+    return header + payload
+
+
 def test_header_constants():
     assert FRAME_MAGIC == b"LPSV"
-    assert FRAME_VERSION == 1
+    assert FRAME_VERSION == 2
+    assert FRAME_VERSION_SEGMENTS == 2
+    assert FRAME_VERSION_VEHICLES == 1
     assert FRAME_HEADER.size == 24
     assert VEHICLE_BYTES == 24
+    assert SEGMENT_BYTES == 8
 
 
 def test_encode_matches_golden_frame():
@@ -189,3 +214,37 @@ def test_roundtrip_counts(count):
     frames = FrameDecoder().feed(encode_frame(1.0, ids, lons, lats, speeds))
     assert len(frames) == 1
     assert len(frames[0]["v"]) == count
+
+
+def test_encode_segment_matches_golden_frame():
+    assert (
+        encode_segment_frame(18010.0, [100, 200], [8.0, 12.5]) == GOLDEN_SEGMENT_FRAME
+    )
+    assert encode_segment_frame(18020.0, [], []) == GOLDEN_SEGMENT_EMPTY
+
+
+def test_decode_segment_golden_frame():
+    frames = FrameDecoder().feed(GOLDEN_SEGMENT_FRAME)
+    assert frames == [{"t": 18010.0, "segments": [(100, 8.0), (200, 12.5)]}]
+
+
+def test_decode_segment_empty_frame():
+    assert FrameDecoder().feed(GOLDEN_SEGMENT_EMPTY) == [{"t": 18020.0, "segments": []}]
+
+
+def test_segment_roundtrip_and_stream_boundaries():
+    stream = GOLDEN_SEGMENT_FRAME + GOLDEN_SEGMENT_EMPTY + GOLDEN_SEGMENT_FRAME
+    for split in range(len(stream) + 1):
+        decoder = FrameDecoder()
+        frames = decoder.feed(stream[:split]) + decoder.feed(stream[split:])
+        assert [f["t"] for f in frames] == [18010.0, 18020.0, 18010.0]
+        assert frames[0]["segments"] == frames[2]["segments"]
+
+
+def test_raw_scanner_accepts_segment_frames():
+    scanner = RawFrameScanner()
+    frames = scanner.feed(GOLDEN_SEGMENT_FRAME + GOLDEN_SEGMENT_EMPTY)
+    assert frames == [
+        (18010.0, GOLDEN_SEGMENT_FRAME),
+        (18020.0, GOLDEN_SEGMENT_EMPTY),
+    ]

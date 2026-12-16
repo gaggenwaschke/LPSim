@@ -46,11 +46,7 @@ class LiveVizWriter {
 
  private:
   struct EdgeGeom {
-    double lonU = 0.0;
-    double latU = 0.0;
-    double dLon = 0.0;
-    double dLat = 0.0;
-    float invLen = 0.0f;
+    uint32_t edgeId = 0;
     bool valid = false;
   };
 
@@ -59,14 +55,13 @@ class LiveVizWriter {
           laneMapNumToEdgeDescSP);
 
   std::ofstream out_;
-  std::vector<double> nodeLon_;
-  std::vector<double> nodeLat_;
   std::vector<EdgeGeom> edgeGeom_;
   bool edgeGeomReady_ = false;
-  std::vector<int32_t> ids_;
-  std::vector<double> lons_;
-  std::vector<double> lats_;
-  std::vector<float> speeds_;
+  std::vector<float> edgeSpeedSum_;
+  std::vector<uint32_t> edgeCount_;
+  std::vector<uint32_t> activeEdges_;
+  std::vector<uint32_t> segmentIds_;
+  std::vector<float> segmentSpeeds_;
   std::vector<char> buf_;
 };
 

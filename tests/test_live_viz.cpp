@@ -40,12 +40,14 @@ std::vector<uint8_t> fromHex(const std::string& hex) {
   return out;
 }
 
-std::shared_ptr<abm::Graph::Edge> makeEdge(long u, long w, float length) {
+std::shared_ptr<abm::Graph::Edge> makeEdge(long u, long w, float length,
+                                           int edgeId) {
   abm::EdgeProperties props{};
   props.length = length;
   props.lanes = 1.0f;
   props.max_speed_limit_mps = 20.0f;
   props.weight = static_cast<abm::graph::weight_t>(length);
+  props.edge_id = edgeId;
   return std::make_shared<abm::Graph::Edge>(
       std::make_pair(std::make_pair(u, w), props));
 }
@@ -67,9 +69,7 @@ struct DecodedFrame {
   double t = 0.0;
   uint32_t count = 0;
   uint32_t payloadBytes = 0;
-  std::vector<int32_t> ids;
-  std::vector<double> lons;
-  std::vector<double> lats;
+  std::vector<uint32_t> ids;
   std::vector<float> speeds;
 };
 
@@ -83,13 +83,9 @@ DecodedFrame decodeFrame(const std::vector<uint8_t>& bytes, size_t offset) {
   std::memcpy(&f.count, p, 4); p += 4;
   std::memcpy(&f.payloadBytes, p, 4); p += 4;
   f.ids.resize(f.count);
-  f.lons.resize(f.count);
-  f.lats.resize(f.count);
   f.speeds.resize(f.count);
   if (f.count > 0) {
     std::memcpy(f.ids.data(), p, f.count * 4); p += f.count * 4;
-    std::memcpy(f.lons.data(), p, f.count * 8); p += f.count * 8;
-    std::memcpy(f.lats.data(), p, f.count * 8); p += f.count * 8;
     std::memcpy(f.speeds.data(), p, f.count * 4);
   }
   return f;
@@ -124,35 +120,28 @@ int main() {
   fs::remove_all(tmp);
   fs::create_directories(tmp);
 
-  {
-    std::ofstream nodes(tmp / "nodes.csv");
-    nodes << "osmid,x,y,index\n";
-    nodes << "1001,-122.0,37.0,0\n";
-    nodes << "1002,-123.0,37.5,1\n";
-    nodes << "1003,-121.0,38.0,2\n";
-    nodes << "1004,-120.0,38.0,3\n";
-  }
-
   const std::string outPath = (tmp / "frames.lpf").string();
   LC::LiveVizWriter writer;
   CHECK(writer.open(tmp.string() + "/", outPath));
   CHECK(writer.isOpen());
 
   std::map<uint, std::shared_ptr<abm::Graph::Edge>> lanes;
-  lanes[10] = makeEdge(0, 1, 100.0f);
-  lanes[20] = makeEdge(2, 3, 50.0f);
-  lanes[30] = makeEdge(0, 1, 100.0f);
+  lanes[10] = makeEdge(0, 1, 100.0f, 100);
+  lanes[20] = makeEdge(2, 3, 50.0f, 200);
+  lanes[30] = makeEdge(0, 1, 100.0f, 101);
 
   std::vector<uint> paths = {10, 20, 30, 999};
 
-  // Frame 1: two active vehicles, plus four that must be filtered out.
+  // Frame 1: two active vehicles on lane 10 average to 8.0 m/s; one on lane
+  // 20; the rest must be filtered out.
   std::vector<LC::B18TrafficVehicle> vehicles = {
-      makeVehicle(42, 1, 0, 50.0f, 5.5f),    // path 10 -> edge 0->1 at t=0.5
-      makeVehicle(7, 1, 1, 25.0f, 12.5f),   // path 20 -> edge 2->3 at t=0.5
-      makeVehicle(99, 0, 0, 10.0f, 1.0f),    // inactive
-      makeVehicle(100, 2, 0, 10.0f, 1.0f),   // finished
-      makeVehicle(101, 1, 3, 10.0f, 1.0f),   // unknown laneMapNum
-      makeVehicle(102, 1, 4, 10.0f, 1.0f),   // indexPathCurr out of range
+      makeVehicle(42, 1, 0, 50.0f, 5.5f),
+      makeVehicle(8, 1, 0, 50.0f, 10.5f),
+      makeVehicle(7, 1, 1, 25.0f, 12.5f),
+      makeVehicle(99, 0, 0, 10.0f, 1.0f),   // inactive
+      makeVehicle(100, 2, 0, 10.0f, 1.0f),  // finished
+      makeVehicle(101, 1, 3, 10.0f, 1.0f),  // unknown laneMapNum
+      makeVehicle(102, 1, 4, 10.0f, 1.0f),  // indexPathCurr out of range
   };
   writer.writeFrame(18010.0f, vehicles, paths, lanes);
 
@@ -162,11 +151,11 @@ int main() {
   };
   writer.writeFrame(18020.0f, inactive, paths, lanes);
 
-  // Frame 3: posInLaneM beyond edge length clamps to the end node.
-  std::vector<LC::B18TrafficVehicle> clamped = {
+  // Frame 3: one active vehicle on lane 30.
+  std::vector<LC::B18TrafficVehicle> single = {
       makeVehicle(103, 1, 2, 1000.0f, 1.0f),
   };
-  writer.writeFrame(18030.0f, clamped, paths, lanes);
+  writer.writeFrame(18030.0f, single, paths, lanes);
   writer.close();
 
   std::ifstream in(outPath, std::ios::binary);
@@ -177,45 +166,38 @@ int main() {
 
   // Wire compatibility: identical golden bytes are decoded in the Python test.
   const std::vector<uint8_t> golden = fromHex(
-      "4c50535601000000000000008096d14002000000300000002a00000007000000"
-      "0000000000a05ec00000000000205ec00000000000a042400000000000004340"
-      "0000b04000004841");
-  CHECK(bytes.size() == 72 + 24 + 48);
+      "4c50535602000000000000008096d140020000001000000064000000c8000000"
+      "0000004100004841");
+  CHECK(bytes.size() == 40 + 24 + 32);
   if (bytes.size() >= golden.size()) {
     CHECK(std::equal(golden.begin(), golden.end(), bytes.begin()));
   }
 
   const DecodedFrame f1 = decodeFrame(bytes, 0);
-  CHECK(f1.version == 1);
+  CHECK(f1.version == 2);
   CHECK(f1.t == 18010.0);
   CHECK(f1.count == 2);
-  CHECK(f1.payloadBytes == 48);
+  CHECK(f1.payloadBytes == 16);
   if (f1.count == 2) {
-    CHECK(f1.ids[0] == 42);
-    CHECK(f1.ids[1] == 7);
-    CHECK(f1.lons[0] == -122.5);
-    CHECK(f1.lons[1] == -120.5);
-    CHECK(f1.lats[0] == 37.25);
-    CHECK(f1.lats[1] == 38.0);
-    CHECK(f1.speeds[0] == 5.5f);
+    CHECK(f1.ids[0] == 100);
+    CHECK(f1.ids[1] == 200);
+    CHECK(f1.speeds[0] == 8.0f);
     CHECK(f1.speeds[1] == 12.5f);
   }
 
-  const DecodedFrame f2 = decodeFrame(bytes, 72);
-  CHECK(f2.version == 1);
+  const DecodedFrame f2 = decodeFrame(bytes, 40);
+  CHECK(f2.version == 2);
   CHECK(f2.t == 18020.0);
   CHECK(f2.count == 0);
   CHECK(f2.payloadBytes == 0);
 
-  const DecodedFrame f3 = decodeFrame(bytes, 96);
-  CHECK(f3.version == 1);
+  const DecodedFrame f3 = decodeFrame(bytes, 64);
+  CHECK(f3.version == 2);
   CHECK(f3.t == 18030.0);
   CHECK(f3.count == 1);
-  CHECK(f3.payloadBytes == 24);
+  CHECK(f3.payloadBytes == 8);
   if (f3.count == 1) {
-    CHECK(f3.ids[0] == 103);
-    CHECK(f3.lons[0] == -123.0);
-    CHECK(f3.lats[0] == 37.5);
+    CHECK(f3.ids[0] == 101);
     CHECK(f3.speeds[0] == 1.0f);
   }
 

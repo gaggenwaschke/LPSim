@@ -35,33 +35,30 @@
     <div id="loading">Loading network...</div>
     <div id="panel" style="display:none">
         <h1>LPSim Live</h1>
-        <div class="sub">Real-time GPU simulation stream</div>
+        <div class="sub">Real-time GPU segment speeds</div>
         <div class="row"><span>Status</span><span class="v" id="status">connecting</span></div>
         <div class="row"><span>Frames</span><span class="v" id="n-frames">0</span></div>
-        <div class="row"><span>Active vehicles</span><span class="v" id="n-vehicles">0</span></div>
+        <div class="row"><span>Occupied segments</span><span class="v" id="n-vehicles">0</span></div>
         <div class="row"><span>Render cap</span><span class="v" id="fps-cap">30 FPS</span></div>
         <div id="time-display">
             <div class="clock" id="clock">--:--</div>
             <div class="label">Simulated Time</div>
         </div>
         <div class="legend">
-            <div class="leg-item"><div class="leg-dot" style="background:#e63c3c"></div>Stopped (0 m/s)</div>
+            <div class="leg-item"><div class="leg-dot" style="background:#e63c3c"></div>Empty/stopped (0 m/s)</div>
             <div class="leg-item"><div class="leg-dot" style="background:#ffd740"></div>Crawling (8 m/s)</div>
             <div class="leg-item"><div class="leg-dot" style="background:#28dc9a"></div>Free flow (16+ m/s)</div>
-            <div class="leg-item"><div class="leg-dot" style="background:#4fc3f7"></div>Recent trail (10 min)</div>
         </div>
     </div>
     <a class="link" href="https://github.com/Xuan-1998/LPSim">GitHub</a>
 
     <script>
-    const {DeckGL, GeoJsonLayer, TripsLayer, ScatterplotLayer} = deck;
+    const {DeckGL, GeoJsonLayer, LineLayer} = deck;
 
-    const TRAIL_S = 600;          // keep 10 min of history per vehicle
-    const DROP_AFTER_FRAMES = 3;  // remove a vehicle after it misses 3 frames
     const FRAME_MAGIC = 0x5653504c;
-    const FRAME_VERSION = 1;
+    const FRAME_VERSION = 2;
     const FRAME_HEADER_BYTES = 24;
-    const VEHICLE_BYTES = 24;
+    const SEGMENT_BYTES = 8;
 
     class FrameStreamDecoder {
         constructor() {
@@ -87,9 +84,7 @@
         }
 
         _decodeFrame(offset, t, count, need) {
-            const ids = new Int32Array(count);
-            const lons = new Float64Array(count);
-            const lats = new Float64Array(count);
+            const edgeIds = new Uint32Array(count);
             const speeds = new Float32Array(count);
             const view = new DataView(
                 this.buf.buffer,
@@ -98,22 +93,14 @@
             );
             let p = 0;
             for (let i = 0; i < count; i++) {
-                ids[i] = view.getInt32(p, true);
+                edgeIds[i] = view.getUint32(p, true);
                 p += 4;
-            }
-            for (let i = 0; i < count; i++) {
-                lons[i] = view.getFloat64(p, true);
-                p += 8;
-            }
-            for (let i = 0; i < count; i++) {
-                lats[i] = view.getFloat64(p, true);
-                p += 8;
             }
             for (let i = 0; i < count; i++) {
                 speeds[i] = view.getFloat32(p, true);
                 p += 4;
             }
-            return {t, count, ids, lons, lats, speeds};
+            return {t, count, edgeIds, speeds};
         }
 
         feed(chunk) {
@@ -135,7 +122,7 @@
                 if (
                     magic !== FRAME_MAGIC ||
                     version !== FRAME_VERSION ||
-                    payloadBytes !== count * VEHICLE_BYTES
+                    payloadBytes !== count * SEGMENT_BYTES
                 ) {
                     this.start += 1;
                     continue;
@@ -171,12 +158,13 @@
 
     let deckgl;
     let networkData;
+    let edgeGeometry = new Map(); // uniqueid -> GeoJSON coordinates
+    let occupiedSegments = [];
     let simT = null;
     let frameCount = 0;
     let pendingFrame = null;
     let renderScheduled = false;
     let lastRenderTs = -Infinity;
-    const vehicles = new Map(); // id -> {path: [[lon,lat,t],...], speed, lastFrame}
 
     function formatTime(seconds) {
         const h = Math.floor(seconds / 3600);
@@ -200,29 +188,19 @@
     function onFrame(frame) {
         simT = frame.t;
         frameCount++;
+        const segments = new Array(frame.count);
+        let n = 0;
         for (let i = 0; i < frame.count; i++) {
-            const id = frame.ids[i];
-            const lon = frame.lons[i];
-            const lat = frame.lats[i];
-            const spd = frame.speeds[i];
-            let veh = vehicles.get(id);
-            if (!veh) {
-                veh = {path: [], speed: 0, lastFrame: frameCount};
-                vehicles.set(id, veh);
-            }
-            veh.path.push([lon, lat, frame.t]);
-            veh.speed = spd;
-            veh.lastFrame = frameCount;
-            const cutoff = frame.t - TRAIL_S;
-            while (veh.path.length > 2 && veh.path[0][2] < cutoff) {
-                veh.path.shift();
-            }
+            const coords = edgeGeometry.get(frame.edgeIds[i]);
+            if (!coords) continue;
+            segments[n++] = {
+                source: coords[0],
+                target: coords[1],
+                speed: frame.speeds[i],
+            };
         }
-        for (const [id, veh] of vehicles) {
-            if (frameCount - veh.lastFrame > DROP_AFTER_FRAMES) {
-                vehicles.delete(id);
-            }
-        }
+        segments.length = n;
+        occupiedSegments = segments;
         render();
     }
 
@@ -232,15 +210,7 @@
         document.getElementById('n-frames').textContent =
             frameCount.toLocaleString();
         document.getElementById('n-vehicles').textContent =
-            vehicles.size.toLocaleString();
-
-        const trails = [];
-        const points = [];
-        for (const veh of vehicles.values()) {
-            if (veh.path.length >= 2) trails.push(veh.path);
-            const last = veh.path[veh.path.length - 1];
-            if (last) points.push({pos: [last[0], last[1]], speed: veh.speed});
-        }
+            occupiedSegments.length.toLocaleString();
 
         deckgl.setProps({
             layers: [
@@ -249,29 +219,18 @@
                     data: networkData,
                     lineWidthScale: 1.5,
                     lineWidthMinPixels: 0.5,
-                    getLineColor: [66, 165, 245, 40],
+                    getLineColor: speedColor(0),
                     getLineWidth: 1,
                 }),
-                new TripsLayer({
-                    id: 'trails',
-                    data: trails,
-                    getPath: d => d.map(p => [p[0], p[1]]),
-                    getTimestamps: d => d.map(p => p[2]),
-                    getColor: [79, 195, 247],
-                    opacity: 0.75,
-                    widthMinPixels: 2,
-                    trailLength: TRAIL_S,
-                    currentTime: simT,
-                    shadowEnabled: false,
-                }),
-                new ScatterplotLayer({
-                    id: 'vehicles',
-                    data: points,
-                    getPosition: d => d.pos,
-                    getFillColor: d => speedColor(d.speed),
-                    getRadius: 3,
-                    radiusMinPixels: 2,
-                    radiusMaxPixels: 6,
+                new LineLayer({
+                    id: 'segments',
+                    data: occupiedSegments,
+                    getSourcePosition: d => d.source,
+                    getTargetPosition: d => d.target,
+                    getColor: d => speedColor(d.speed),
+                    getWidth: 2,
+                    widthUnits: 'pixels',
+                    widthMinPixels: 1,
                     pickable: false,
                 }),
             ]
@@ -327,6 +286,13 @@
     async function init() {
         const resp = await fetch('/api/network');
         networkData = await resp.json();
+        edgeGeometry = new Map();
+        for (const f of networkData.features) {
+            const coords = f.geometry && f.geometry.coordinates;
+            if (coords && coords.length >= 2) {
+                edgeGeometry.set(f.properties.id, coords);
+            }
+        }
 
         let cx = 0, cy = 0, n = 0;
         for (const f of networkData.features.slice(0, 500)) {
