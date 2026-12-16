@@ -70,7 +70,7 @@ LPSIM_DOCKER_IMAGE=lpsim python3 -m pytest tests/test_simulation_correctness.py 
 LPSIM_SIMULATOR_BIN=build/lpsim python3 -m pytest tests/test_simulation_correctness.py -q
 
 # Opt-in benchmark (timings are recorded manually; they are not test thresholds)
-LPSIM_DOCKER_IMAGE=lpsim tests/bench_baseline.sh --runs 3
+LPSIM_DOCKER_IMAGE=lpsim lpsim-benchmark --runs 3
 
 # Generate test demand
 python3 tools/generate_demand.py --network data/networks/sf_bay_area --num-trips 1000

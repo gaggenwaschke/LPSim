@@ -40,6 +40,7 @@ Issues = "https://github.com/Xuan-1998/LPSim/issues"
 lpsim-demand = "tools.generate_demand:main"
 lpsim-network = "tools.generate_network:main"
 lpsim-partition = "tools.partition_network:main"
+lpsim-benchmark = "tools.benchmark_simulation:main"
 
 [tool.setuptools.packages.find]
 include = ["lpsim_env*", "tools*"]
