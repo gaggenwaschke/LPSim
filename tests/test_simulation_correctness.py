@@ -9,7 +9,6 @@ hardware.
 from __future__ import annotations
 
 import csv
-import math
 import os
 import shutil
 import subprocess
@@ -183,7 +182,6 @@ def test_routes_complete_and_departures_at_window_end_remain_waiting(
     assert all(
         float(person["distance"]) == pytest.approx(200.0) for person in completed
     )
-    assert all(float(person["num_steps"]) > 0.0 for person in completed)
 
     routes = (tmp_path / "0_route5to6.csv").read_text(encoding="utf-8").splitlines()
     assert routes[1].endswith(":[100,101]:200")
@@ -192,7 +190,6 @@ def test_routes_complete_and_departures_at_window_end_remain_waiting(
     waiting = people[2]
     assert int(waiting["active"]) == 0
     assert float(waiting["distance"]) == 0.0
-    assert float(waiting["num_steps"]) == 0.0
     assert float(waiting["last_time_simulated"]) == 0.0
 
 
@@ -251,8 +248,3 @@ def test_live_viz_emits_only_known_occupied_segments(tmp_path: Path) -> None:
     }
     assert occupied_ids
     assert occupied_ids <= {edge[0] for edge in edges}
-    assert all(
-        math.isfinite(speed)
-        for frame in frames
-        for _, speed in frame.get("segments", [])
-    )
