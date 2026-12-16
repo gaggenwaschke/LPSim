@@ -82,7 +82,7 @@ mkdir -p viz_out
 docker run --gpus all --rm -v "$PWD/viz_out":/lpsim/viz_out lpsim ./build/lpsim
 ```
 
-Then start the SSE bridge on the host (the runtime image has no Python) and
+Then start the live bridge on the host (the runtime image has no Python) and
 open the live page:
 
 ```bash
@@ -93,9 +93,10 @@ python3 viz/live_server.py \
 # Open http://localhost:8080
 ```
 
-`viz/live_server.py` tails the frame file while the simulation runs, decodes
-each frame with NumPy, and streams JSON updates to the deck.gl/MapLibre page
-in `viz/live.html`. `--max-fps` caps SSE updates (`0` = unlimited); the page
+`viz/live_server.py` tails the frame file while the simulation runs and streams
+raw binary `.lpf` frames over HTTP to the deck.gl/MapLibre page in
+`viz/live.html`; the browser parses the frames directly without a JSON
+round-trip. `--max-fps` caps stream updates (`0` = unlimited); the page
 coalesces incoming frames and caps deck.gl rendering at 30 FPS by default.
 Override the browser cap with `?maxFps=15` (or `?maxFps=0` for unlimited).
 The frame format is documented in `viz/frame_format.py`.

@@ -58,6 +58,106 @@
 
     const TRAIL_S = 600;          // keep 10 min of history per vehicle
     const DROP_AFTER_FRAMES = 3;  // remove a vehicle after it misses 3 frames
+    const FRAME_MAGIC = 0x5653504c;
+    const FRAME_VERSION = 1;
+    const FRAME_HEADER_BYTES = 24;
+    const VEHICLE_BYTES = 24;
+
+    class FrameStreamDecoder {
+        constructor() {
+            this.buf = new Uint8Array(1 << 20);
+            this.start = 0;
+            this.end = 0;
+        }
+
+        _ensure(extra) {
+            if (this.end + extra <= this.buf.length) return;
+            const len = this.end - this.start;
+            if (this.start > 0) {
+                this.buf.copyWithin(0, this.start, this.end);
+                this.start = 0;
+                this.end = len;
+                if (this.end + extra <= this.buf.length) return;
+            }
+            let capacity = this.buf.length;
+            while (capacity < this.end + extra) capacity *= 2;
+            const next = new Uint8Array(capacity);
+            next.set(this.buf.subarray(0, this.end));
+            this.buf = next;
+        }
+
+        _decodeFrame(offset, t, count, need) {
+            const ids = new Int32Array(count);
+            const lons = new Float64Array(count);
+            const lats = new Float64Array(count);
+            const speeds = new Float32Array(count);
+            const view = new DataView(
+                this.buf.buffer,
+                this.buf.byteOffset + offset + FRAME_HEADER_BYTES,
+                need - FRAME_HEADER_BYTES
+            );
+            let p = 0;
+            for (let i = 0; i < count; i++) {
+                ids[i] = view.getInt32(p, true);
+                p += 4;
+            }
+            for (let i = 0; i < count; i++) {
+                lons[i] = view.getFloat64(p, true);
+                p += 8;
+            }
+            for (let i = 0; i < count; i++) {
+                lats[i] = view.getFloat64(p, true);
+                p += 8;
+            }
+            for (let i = 0; i < count; i++) {
+                speeds[i] = view.getFloat32(p, true);
+                p += 4;
+            }
+            return {t, count, ids, lons, lats, speeds};
+        }
+
+        feed(chunk) {
+            this._ensure(chunk.length);
+            this.buf.set(chunk, this.end);
+            this.end += chunk.length;
+            const frames = [];
+            while (this.end - this.start >= FRAME_HEADER_BYTES) {
+                const view = new DataView(
+                    this.buf.buffer,
+                    this.buf.byteOffset + this.start,
+                    FRAME_HEADER_BYTES
+                );
+                const magic = view.getUint32(0, true);
+                const version = view.getUint32(4, true);
+                const t = view.getFloat64(8, true);
+                const count = view.getUint32(16, true);
+                const payloadBytes = view.getUint32(20, true);
+                if (
+                    magic !== FRAME_MAGIC ||
+                    version !== FRAME_VERSION ||
+                    payloadBytes !== count * VEHICLE_BYTES
+                ) {
+                    this.start += 1;
+                    continue;
+                }
+                const need = FRAME_HEADER_BYTES + payloadBytes;
+                if (this.end - this.start < need) break;
+                frames.push(this._decodeFrame(this.start, t, count, need));
+                this.start += need;
+            }
+            if (this.start > 0) {
+                if (this.start === this.end) {
+                    this.start = 0;
+                    this.end = 0;
+                } else if (this.start >= this.buf.length / 2) {
+                    this.buf.copyWithin(0, this.start, this.end);
+                    this.end -= this.start;
+                    this.start = 0;
+                }
+            }
+            return frames;
+        }
+    }
 
     function parseMaxFps() {
         const raw = new URLSearchParams(window.location.search).get('maxFps');
@@ -73,7 +173,7 @@
     let networkData;
     let simT = null;
     let frameCount = 0;
-    let pendingFrameData = null;
+    let pendingFrame = null;
     let renderScheduled = false;
     let lastRenderTs = -Infinity;
     const vehicles = new Map(); // id -> {path: [[lon,lat,t],...], speed, lastFrame}
@@ -100,9 +200,11 @@
     function onFrame(frame) {
         simT = frame.t;
         frameCount++;
-        const seen = new Set();
-        for (const [id, lon, lat, spd] of frame.v) {
-            seen.add(id);
+        for (let i = 0; i < frame.count; i++) {
+            const id = frame.ids[i];
+            const lon = frame.lons[i];
+            const lat = frame.lats[i];
+            const spd = frame.speeds[i];
             let veh = vehicles.get(id);
             if (!veh) {
                 veh = {path: [], speed: 0, lastFrame: frameCount};
@@ -184,25 +286,42 @@
 
     function tick(ts) {
         renderScheduled = false;
-        if (pendingFrameData === null) return;
+        if (pendingFrame === null) return;
         if (MIN_FRAME_MS > 0 && ts - lastRenderTs < MIN_FRAME_MS) {
             scheduleFrame();
             return;
         }
-        const data = pendingFrameData;
-        pendingFrameData = null;
+        const frame = pendingFrame;
+        pendingFrame = null;
         lastRenderTs = ts;
-        onFrame(JSON.parse(data));
+        onFrame(frame);
     }
 
-    function connect() {
-        const es = new EventSource('/api/stream');
-        es.onopen = () => setStatus('live');
-        es.onmessage = (e) => {
-            pendingFrameData = e.data;
-            scheduleFrame();
-        };
-        es.onerror = () => setStatus('reconnecting…');
+    async function connect() {
+        for (;;) {
+            try {
+                const resp = await fetch('/api/stream', {cache: 'no-store'});
+                if (!resp.ok || !resp.body) {
+                    throw new Error(`stream HTTP ${resp.status}`);
+                }
+                setStatus('live');
+                const reader = resp.body.getReader();
+                const decoder = new FrameStreamDecoder();
+                for (;;) {
+                    const {done, value} = await reader.read();
+                    if (done) break;
+                    const frames = decoder.feed(value);
+                    if (frames.length > 0) {
+                        pendingFrame = frames[frames.length - 1];
+                        scheduleFrame();
+                    }
+                }
+            } catch (err) {
+                console.warn('live stream error', err);
+            }
+            setStatus('reconnecting…');
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        }
     }
 
     async function init() {

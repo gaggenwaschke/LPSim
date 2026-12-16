@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 LPSim live visualizer bridge: tails the simulator's binary frame dump
-and serves it to the browser over Server-Sent Events.
+and streams raw binary frames to the browser over HTTP.
 
 Usage (while a simulation with LIVE_VIZ=true is running):
 
@@ -19,17 +19,20 @@ import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from frame_format import FrameDecoder
+from frame_format import RawFrameScanner
 from server import load_network_geojson
 
 
 class FrameBroker:
-    """Tails a binary frame file and fans out new frames to SSE clients."""
+    """Tails a binary frame file and fans out new raw frames."""
+
+    READ_CHUNK_BYTES = 1024 * 1024
 
     def __init__(self, path):
         self.path = path
         self.offset = 0
-        self.latest = None
+        self.latest_frame = None
+        self.latest_t = None
         self.frame_count = 0
         self.cond = threading.Condition()
         self._stop = threading.Event()
@@ -42,7 +45,7 @@ class FrameBroker:
         self._stop.set()
 
     def _run(self):
-        decoder = FrameDecoder()
+        scanner = RawFrameScanner()
         while not self._stop.is_set():
             try:
                 size = os.path.getsize(self.path)
@@ -52,20 +55,23 @@ class FrameBroker:
             if size < self.offset:
                 # file was truncated/rotated — start over
                 self.offset = 0
-                decoder.reset()
+                scanner.reset()
             if size > self.offset:
                 with open(self.path, "rb") as f:
                     f.seek(self.offset)
-                    chunk = f.read()
+                    chunk = f.read(
+                        min(size - self.offset, self.READ_CHUNK_BYTES)
+                    )
                     self.offset = f.tell()
-                for frame in decoder.feed(chunk):
+                for t, frame in scanner.feed(chunk):
                     with self.cond:
-                        self.latest = frame
+                        self.latest_frame = frame
+                        self.latest_t = t
                         self.frame_count += 1
                         self.cond.notify_all()
             else:
                 # Poll quickly enough to keep up with the simulator's frame
-                # rate; the size check is cheap and SSE still rate-limits.
+                # rate; the size check is cheap and clients still rate-limit.
                 time.sleep(0.02)
 
     def wait_for_frame(self, after_count, timeout=15.0):
@@ -73,24 +79,33 @@ class FrameBroker:
         with self.cond:
             if self.frame_count <= after_count:
                 self.cond.wait(timeout)
-            return self.frame_count, self.latest
+            return self.frame_count, self.latest_frame
 
 
 class LiveHandler(SimpleHTTPRequestHandler):
     broker = None
     network_geojson = None
     max_fps = 30.0  # 0 = unlimited
+    protocol_version = "HTTP/1.1"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(Path(__file__).parent), **kwargs)
 
     def log_message(self, fmt, *args):
-        pass  # SSE heartbeats would otherwise spam the console
+        pass
 
     def _send_json(self, obj, status=200):
         body = json.dumps(obj).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_binary(self, body, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
@@ -111,30 +126,35 @@ class LiveHandler(SimpleHTTPRequestHandler):
             return self._send_json(self.network_geojson)
         if self.path == "/api/frame":
             with self.broker.cond:
-                frame = self.broker.latest
-                count = self.broker.frame_count
+                frame = self.broker.latest_frame
             if frame is None:
                 return self._send_json({"error": "no frames yet"}, status=404)
-            return self._send_json({"count": count, "frame": frame})
+            return self._send_binary(frame)
         if self.path == "/api/status":
             with self.broker.cond:
                 status = {
                     "frames": self.broker.frame_count,
-                    "latest_t": (
-                        self.broker.latest["t"] if self.broker.latest else None
-                    ),
+                    "latest_t": self.broker.latest_t,
                     "file": self.broker.path,
                 }
             return self._send_json(status)
         if self.path == "/api/stream":
-            return self._sse()
+            return self._binary_stream()
         return super().do_GET()
 
-    def _sse(self):
+    def _write_chunk(self, data):
+        self.wfile.write(f"{len(data):X}\r\n".encode("ascii"))
+        self.wfile.write(data)
+        self.wfile.write(b"\r\n")
+        self.wfile.flush()
+
+    def _binary_stream(self):
         self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("Transfer-Encoding", "chunked")
         self.send_header("Connection", "keep-alive")
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         last = 0
         min_interval = 1.0 / self.max_fps if self.max_fps > 0 else 0.0
@@ -149,19 +169,14 @@ class LiveHandler(SimpleHTTPRequestHandler):
                             time.sleep(delay)
                             with self.broker.cond:
                                 count = self.broker.frame_count
-                                frame = self.broker.latest
-                    payload = json.dumps(frame, separators=(",", ":"))
-                    self.wfile.write(f"data: {payload}\n\n".encode())
-                    self.wfile.flush()
+                                frame = self.broker.latest_frame
+                    if frame is not None:
+                        self._write_chunk(frame)
                     last = count
                     if min_interval > 0:
                         next_send = time.monotonic() + min_interval
-                else:
-                    # heartbeat keeps browsers from dropping idle connections
-                    self.wfile.write(b": ping\n\n")
-                    self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
+            self.close_connection = True
 
 
 def main():
@@ -169,7 +184,7 @@ def main():
     parser.add_argument(
         "--frames",
         default="viz_out/live_frames.lpf",
-        help="JSONL frame dump written by the simulator",
+        help="Binary .lpf frame dump written by the simulator",
     )
     parser.add_argument("--network", default="data/networks/sf_bay_area")
     parser.add_argument("--port", type=int, default=8080)
@@ -177,7 +192,7 @@ def main():
         "--max-fps",
         type=float,
         default=30.0,
-        help="Maximum SSE updates per second (0 = unlimited; default: 30)",
+        help="Maximum stream updates per second (0 = unlimited; default: 30)",
     )
     args = parser.parse_args()
     if args.max_fps < 0:

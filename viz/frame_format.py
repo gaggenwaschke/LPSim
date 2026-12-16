@@ -28,6 +28,41 @@ FRAME_HEADER = struct.Struct("<4sIdII")
 VEHICLE_BYTES = 4 + 8 + 8 + 4
 
 
+class RawFrameScanner:
+    """Incremental scanner that splits a stream into raw .lpf frame bytes."""
+
+    def __init__(self):
+        self._buf = bytearray()
+
+    def reset(self):
+        self._buf.clear()
+
+    def feed(self, chunk):
+        """Feed bytes; return [(t, raw_frame_bytes), ...] for complete frames."""
+        self._buf.extend(chunk)
+        frames = []
+        start = 0
+        while len(self._buf) - start >= FRAME_HEADER.size:
+            magic, version, t, count, payload_bytes = FRAME_HEADER.unpack_from(
+                self._buf, start
+            )
+            if (
+                magic != FRAME_MAGIC
+                or version != FRAME_VERSION
+                or payload_bytes != count * VEHICLE_BYTES
+            ):
+                start += 1
+                continue
+            need = FRAME_HEADER.size + payload_bytes
+            if len(self._buf) - start < need:
+                break
+            frames.append((t, bytes(self._buf[start : start + need])))
+            start += need
+        if start:
+            del self._buf[:start]
+        return frames
+
+
 class FrameDecoder:
     """Incremental decoder for concatenated frames from a byte stream."""
 

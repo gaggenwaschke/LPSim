@@ -14,6 +14,7 @@ from frame_format import (
     FRAME_VERSION,
     VEHICLE_BYTES,
     FrameDecoder,
+    RawFrameScanner,
 )
 
 # Golden frame shared with tests/test_live_viz.cpp: two vehicles at t=18010.0.
@@ -153,6 +154,30 @@ def test_reset_discards_partial_bytes():
     assert decoder.feed(GOLDEN_FRAME) == [
         {"t": 18010.0, "v": [(42, -122.5, 37.25, 5.5), (7, -120.5, 38.0, 12.5)]}
     ]
+
+
+def test_raw_scanner_returns_complete_frames_without_decoding_payload():
+    scanner = RawFrameScanner()
+    frames = scanner.feed(GOLDEN_FRAME + GOLDEN_EMPTY)
+    assert frames == [(18010.0, GOLDEN_FRAME), (18020.0, GOLDEN_EMPTY)]
+
+
+def test_raw_scanner_splits_at_every_boundary():
+    stream = GOLDEN_FRAME + GOLDEN_EMPTY + GOLDEN_FRAME
+    for split in range(len(stream) + 1):
+        scanner = RawFrameScanner()
+        frames = scanner.feed(stream[:split]) + scanner.feed(stream[split:])
+        assert [t for t, _ in frames] == [18010.0, 18020.0, 18010.0]
+        assert frames[0][1] == GOLDEN_FRAME
+        assert frames[1][1] == GOLDEN_EMPTY
+        assert frames[2][1] == GOLDEN_FRAME
+
+
+def test_raw_scanner_resyncs_and_buffers_partial_frames():
+    scanner = RawFrameScanner()
+    assert scanner.feed(b"\x00garbage" + GOLDEN_FRAME[:-1]) == []
+    frames = scanner.feed(GOLDEN_FRAME[-1:])
+    assert frames == [(18010.0, GOLDEN_FRAME)]
 
 
 @pytest.mark.parametrize("count", [0, 1, 5])
