@@ -45,9 +45,9 @@
             <div class="label">Simulated Time</div>
         </div>
         <div class="legend">
-            <div class="leg-item"><div class="leg-dot" style="background:#e63c3c"></div>Empty/stopped (0 m/s)</div>
-            <div class="leg-item"><div class="leg-dot" style="background:#ffd740"></div>Crawling (8 m/s)</div>
-            <div class="leg-item"><div class="leg-dot" style="background:#28dc9a"></div>Free flow (16+ m/s)</div>
+            <div class="leg-item"><div class="leg-dot" style="background:#e63c3c"></div>Stopped (0% of limit)</div>
+            <div class="leg-item"><div class="leg-dot" style="background:#ffd740"></div>Crawling (~50% of limit)</div>
+            <div class="leg-item"><div class="leg-dot" style="background:#28dc9a"></div>Free flow / empty (100% of limit)</div>
         </div>
     </div>
     <a class="link" href="https://github.com/Xuan-1998/LPSim">GitHub</a>
@@ -172,14 +172,16 @@
         return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
     }
 
-    function speedColor(s) {
-        const t = Math.min(Math.max(s, 0) / 16, 1);
+    function speedColor(ratio) {
+        const t = Math.min(Math.max(ratio, 0), 1);
         return [
             Math.round(230 * (1 - t) + 40 * t),
             Math.round(60 * (1 - t) + 220 * t),
             Math.round(60 * (1 - t) + 90 * t),
         ];
     }
+
+    const EMPTY_SEGMENT_COLOR = speedColor(1); // no vehicles = free flow
 
     function setStatus(text) {
         document.getElementById('status').textContent = text;
@@ -191,12 +193,12 @@
         const segments = new Array(frame.count);
         let n = 0;
         for (let i = 0; i < frame.count; i++) {
-            const coords = edgeGeometry.get(frame.edgeIds[i]);
-            if (!coords) continue;
+            const geom = edgeGeometry.get(frame.edgeIds[i]);
+            if (!geom) continue;
             segments[n++] = {
-                source: coords[0],
-                target: coords[1],
-                speed: frame.speeds[i],
+                source: geom.source,
+                target: geom.target,
+                ratio: frame.speeds[i] / geom.maxSpeedMps,
             };
         }
         segments.length = n;
@@ -219,7 +221,7 @@
                     data: networkData,
                     lineWidthScale: 1.5,
                     lineWidthMinPixels: 0.5,
-                    getLineColor: speedColor(0),
+                    getLineColor: EMPTY_SEGMENT_COLOR,
                     getLineWidth: 1,
                 }),
                 new LineLayer({
@@ -227,7 +229,7 @@
                     data: occupiedSegments,
                     getSourcePosition: d => d.source,
                     getTargetPosition: d => d.target,
-                    getColor: d => speedColor(d.speed),
+                    getColor: d => speedColor(d.ratio),
                     getWidth: 2,
                     widthUnits: 'pixels',
                     widthMinPixels: 1,
@@ -289,9 +291,16 @@
         edgeGeometry = new Map();
         for (const f of networkData.features) {
             const coords = f.geometry && f.geometry.coordinates;
-            if (coords && coords.length >= 2) {
-                edgeGeometry.set(f.properties.id, coords);
-            }
+            if (!coords || coords.length < 2) continue;
+            const mph = Number(f.properties.speed_mph);
+            const maxSpeedMps = Number.isFinite(mph) && mph > 0
+                ? mph * 0.44704
+                : 16;
+            edgeGeometry.set(f.properties.id, {
+                source: coords[0],
+                target: coords[1],
+                maxSpeedMps,
+            });
         }
 
         let cx = 0, cy = 0, n = 0;
