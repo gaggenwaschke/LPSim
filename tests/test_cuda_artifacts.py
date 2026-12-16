@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tools.check_cuda_artifacts import (  # noqa: E402
+from tools.check_cuda_artifacts import (
     inspect_binary,
     missing_architectures,
     parse_architectures,
@@ -51,9 +51,7 @@ class CudaArtifactTests(unittest.TestCase):
         )
 
     def test_missing_architectures_reports_only_absent_targets(self):
-        self.assertEqual(
-            missing_architectures({80, 90}, {80, 89, 90, 100}), {89, 100}
-        )
+        self.assertEqual(missing_architectures({80, 90}, {80, 89, 90, 100}), {89, 100})
 
 
 if __name__ == "__main__":

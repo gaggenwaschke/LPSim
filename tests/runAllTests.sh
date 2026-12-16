@@ -1,4 +1,8 @@
-#!/bin/bash
-pytest -x -s tests/odDemandsTestSuite.py --pdb
-pytest -x -s tests/staticRoutingTestSuite.py --pdb
-pytest -x -s tests/outputFilesTestSuite.py --pdb 
+#!/usr/bin/env bash
+set -euo pipefail
+
+python3 -m pytest tests/ -q
+
+if [[ -x build/test_live_viz ]]; then
+  ctest --test-dir build -R live_viz_format --output-on-failure
+fi

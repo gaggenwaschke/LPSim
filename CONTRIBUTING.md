@@ -57,12 +57,17 @@ GPU simulation requires NVIDIA GPU hardware. CI builds the Docker image on
 CPU-only runners and runs the Python tests on the host.
 
 ```bash
-# Python test suite (includes live-viz wire format decoder tests)
+# Host test suite (GPU integration cases skip unless a simulator is configured)
 python3 -m pytest tests/ -q
 
 # C++ live-viz encoder test: built and run by docker build, or locally via CMake
 ctest --test-dir build -R live_viz_format
 # or: ./build/test_live_viz
+
+# GPU simulation correctness tests with a built runtime image and an available GPU
+LPSIM_DOCKER_IMAGE=lpsim python3 -m pytest tests/test_simulation_correctness.py -q
+# Or use a locally built simulator binary
+LPSIM_SIMULATOR_BIN=build/lpsim python3 -m pytest tests/test_simulation_correctness.py -q
 
 # Generate test demand
 python3 tools/generate_demand.py --network data/networks/sf_bay_area --num-trips 1000
@@ -70,6 +75,12 @@ python3 tools/generate_demand.py --network data/networks/sf_bay_area --num-trips
 # Run simulation (requires GPU)
 docker run --gpus all --rm lpsim ./build/lpsim
 ```
+
+The simulation correctness cases use small generated networks and check route
+selection, trip completion, departure/end-time boundaries, empty demand, and
+live-visualization segment IDs. They check functional outputs only. Set either
+`LPSIM_DOCKER_IMAGE` or `LPSIM_SIMULATOR_BIN` to enable them; otherwise they
+are skipped so host-only test runs do not require a GPU.
 
 To try the live visualizer, enable `LIVE_VIZ=true` in
 `data/command_line_options.ini` (SP routing only) and follow the instructions in
