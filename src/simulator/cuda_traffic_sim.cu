@@ -19,6 +19,7 @@
 #include "lpsim/vehicle.h"
 #include "lpsim/edge_data.h"
 #include "live_viz_vehicle.h"
+#include "vehicle_soa.h"
 #include <vector>
 #include <iostream>
 #include <cstring>
@@ -64,6 +65,215 @@ inline void gpuAssert(cudaError_t code, const char *file, int line, bool abort =
     if (abort) exit(code);
   }
 }
+#define LPSIM_VEHICLE_SOA_FIELDS(F) \
+  F(id) \
+  F(init_intersection) \
+  F(end_intersection) \
+  F(window_flag) \
+  F(time_departure) \
+  F(dist_traveled) \
+  F(last_time_simulated) \
+  F(active) \
+  F(numOfLaneInEdge) \
+  F(posInLaneM) \
+  F(edgeNumLanes) \
+  F(edgeNextInters) \
+  F(length) \
+  F(maxSpeedMperSec) \
+  F(nextEdgeNumLanes) \
+  F(nextEdgeNextInters) \
+  F(nextEdgeLength) \
+  F(nextEdgemaxSpeedMperSec) \
+  F(indexPathInit) \
+  F(indexPathCurr) \
+  F(path_length_cpu) \
+  F(path_length_gpu) \
+  F(currentEdge) \
+  F(nextEdge) \
+  F(prevEdge) \
+  F(curEdge) \
+  F(start_time_on_prev_edge) \
+  F(end_time_on_prev_edge) \
+  F(manual_v) \
+  F(num_steps) \
+  F(color) \
+  F(co) \
+  F(gas) \
+  F(v) \
+  F(a) \
+  F(b) \
+  F(T) \
+  F(cum_v) \
+  F(LC_initOKLanes) \
+  F(LC_endOKLanes) \
+  F(LC_stateofLaneChanging) \
+  F(isInIntersection)
+
+__global__ void copyAoSVehiclesToSoA(
+    LC::VehicleSoA dst,
+    const LC::B18TrafficVehicle * __restrict__ src,
+    int count,
+    int dstOffset) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count) return;
+  const int d = dstOffset + i;
+#define LPSIM_COPY_FIELD(field) dst.field[d] = src[i].field;
+  LPSIM_VEHICLE_SOA_FIELDS(LPSIM_COPY_FIELD)
+#undef LPSIM_COPY_FIELD
+  for (int k = 0; k < 64; ++k) {
+    dst.travel_time[d][k] = src[i].travel_time[k];
+  }
+}
+
+__global__ void copySoAVehiclesToAoS(
+    LC::VehicleSoA src,
+    LC::B18TrafficVehicle * __restrict__ dst,
+    int count,
+    int srcOffset) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count) return;
+  const int s = srcOffset + i;
+  LC::B18TrafficVehicle out{};
+#define LPSIM_COPY_FIELD(field) out.field = src.field[s];
+  LPSIM_VEHICLE_SOA_FIELDS(LPSIM_COPY_FIELD)
+#undef LPSIM_COPY_FIELD
+  for (int k = 0; k < 64; ++k) {
+    out.travel_time[k] = src.travel_time[s][k];
+  }
+  dst[i] = out;
+}
+
+__global__ void gatherSoAVehicles(
+    LC::VehicleSoA src,
+    const int * __restrict__ indices,
+    LC::B18TrafficVehicle * __restrict__ dst,
+    int count) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count) return;
+  const int s = indices[i];
+  LC::B18TrafficVehicle out{};
+#define LPSIM_COPY_FIELD(field) out.field = src.field[s];
+  LPSIM_VEHICLE_SOA_FIELDS(LPSIM_COPY_FIELD)
+#undef LPSIM_COPY_FIELD
+  for (int k = 0; k < 64; ++k) {
+    out.travel_time[k] = src.travel_time[s][k];
+  }
+  dst[i] = out;
+}
+
+__global__ void scatterSoAVehicles(
+    LC::VehicleSoA dst,
+    const LC::B18TrafficVehicle * __restrict__ src,
+    const int * __restrict__ indices,
+    int count) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count) return;
+  const int d = indices[i];
+#define LPSIM_COPY_FIELD(field) dst.field[d] = src[i].field;
+  LPSIM_VEHICLE_SOA_FIELDS(LPSIM_COPY_FIELD)
+#undef LPSIM_COPY_FIELD
+  for (int k = 0; k < 64; ++k) {
+    dst.travel_time[d][k] = src[i].travel_time[k];
+  }
+}
+
+template <typename T>
+void allocSoAField(T *&ptr, size_t count) {
+  ptr = nullptr;
+  if (count == 0) return;
+  gpuErrchk(cudaMalloc(reinterpret_cast<void **>(&ptr), count * sizeof(T)));
+  gpuErrchk(cudaMemset(ptr, 0, count * sizeof(T)));
+}
+
+template <typename T>
+void freeSoAField(T *&ptr) {
+  if (ptr != nullptr) {
+    gpuErrchk(cudaFree(ptr));
+    ptr = nullptr;
+  }
+}
+
+LC::VehicleSoA allocVehicleSoA(size_t capacity) {
+  LC::VehicleSoA s{};
+  s.capacity = capacity;
+  s.size = 0;
+  if (capacity == 0) return s;
+#define LPSIM_ALLOC_FIELD(field) allocSoAField(s.field, capacity);
+  LPSIM_VEHICLE_SOA_FIELDS(LPSIM_ALLOC_FIELD)
+#undef LPSIM_ALLOC_FIELD
+  allocSoAField(s.travel_time, capacity);
+  return s;
+}
+
+void freeVehicleSoA(LC::VehicleSoA &s) {
+#define LPSIM_FREE_FIELD(field) freeSoAField(s.field);
+  LPSIM_VEHICLE_SOA_FIELDS(LPSIM_FREE_FIELD)
+#undef LPSIM_FREE_FIELD
+  freeSoAField(s.travel_time);
+  s = LC::VehicleSoA{};
+}
+
+void resizeVehicleSoA(LC::VehicleSoA &s, size_t newSize) {
+  if (newSize <= s.capacity) {
+    s.size = newSize;
+    return;
+  }
+  const size_t newCapacity = std::max(newSize, s.capacity == 0 ? size_t(1) : s.capacity * 2);
+  LC::VehicleSoA ns = allocVehicleSoA(newCapacity);
+  if (s.size > 0) {
+#define LPSIM_COPY_DEVICE_FIELD(field) \
+    gpuErrchk(cudaMemcpy(ns.field, s.field, s.size * sizeof(*s.field), cudaMemcpyDeviceToDevice));
+    LPSIM_VEHICLE_SOA_FIELDS(LPSIM_COPY_DEVICE_FIELD)
+#undef LPSIM_COPY_DEVICE_FIELD
+    gpuErrchk(cudaMemcpy(ns.travel_time, s.travel_time,
+                         s.size * sizeof(*s.travel_time), cudaMemcpyDeviceToDevice));
+  }
+  freeVehicleSoA(s);
+  ns.size = newSize;
+  s = ns;
+}
+
+void uploadVehiclesToSoA(
+    LC::VehicleSoA &dst,
+    const std::vector<LC::B18TrafficVehicle> &src,
+    cudaStream_t stream = 0) {
+  if (src.empty()) {
+    dst.size = 0;
+    return;
+  }
+  resizeVehicleSoA(dst, src.size());
+  LC::B18TrafficVehicle *d_src = nullptr;
+  const size_t bytes = src.size() * sizeof(LC::B18TrafficVehicle);
+  gpuErrchk(cudaMalloc(reinterpret_cast<void **>(&d_src), bytes));
+  gpuErrchk(cudaMemcpyAsync(d_src, src.data(), bytes, cudaMemcpyHostToDevice, stream));
+  const int count = static_cast<int>(src.size());
+  copyAoSVehiclesToSoA<<<(count + 255) / 256, 256, 0, stream>>>(
+      dst, d_src, count, 0);
+  gpuErrchk(cudaPeekAtLastError());
+  gpuErrchk(cudaStreamSynchronize(stream));
+  gpuErrchk(cudaFree(d_src));
+  dst.size = src.size();
+}
+
+void downloadVehiclesFromSoA(
+    const LC::VehicleSoA &src,
+    int srcOffset,
+    int count,
+    LC::B18TrafficVehicle *dst,
+    cudaStream_t stream = 0) {
+  if (count <= 0) return;
+  LC::B18TrafficVehicle *d_dst = nullptr;
+  const size_t bytes = static_cast<size_t>(count) * sizeof(LC::B18TrafficVehicle);
+  gpuErrchk(cudaMalloc(reinterpret_cast<void **>(&d_dst), bytes));
+  copySoAVehiclesToAoS<<<(count + 255) / 256, 256, 0, stream>>>(
+      src, d_dst, count, srcOffset);
+  gpuErrchk(cudaPeekAtLastError());
+  gpuErrchk(cudaStreamSynchronize(stream));
+  gpuErrchk(cudaMemcpyAsync(dst, d_dst, bytes, cudaMemcpyDeviceToHost, stream));
+  gpuErrchk(cudaStreamSynchronize(stream));
+  gpuErrchk(cudaFree(d_dst));
+}
+
 inline void printMemoryUsage() {
   // show memory usage of GPU
   size_t free_byte;
@@ -127,15 +337,11 @@ __constant__ float cellSize = 1.0f;
 static constexpr int kVehicleMigrationBufferSize = 10000;
 static constexpr int kGhostLaneBufferSize = 100000;
 
-// Unified Managed Memory pointer for the full vehicle array (host-visible)
-LC::B18TrafficVehicle *trafficVehicleVec_d;
-
 int ngpus;
 int num_people_gpu;
 
-// Per-GPU device arrays (indexed by GPU ordinal)
-thrust::device_vector<LC::B18TrafficVehicle> **vehicles_vec = nullptr;
-LC::B18TrafficVehicle **trafficVehicleVec_d_gpus = nullptr;
+// Per-GPU structure-of-arrays vehicle state (indexed by GPU ordinal).
+LC::VehicleSoA *vehicleStates = nullptr;
 uint **indexPathVec_d = nullptr;
 uint indexPathVec_d_size;
 LC::B18EdgeData **edgesData_d = nullptr;
@@ -185,7 +391,7 @@ uint *liveVizCount_d = nullptr;
 uint liveVizCapacity = 0;
 
 __global__ void kernel_compactLiveViz(
-    const LC::B18TrafficVehicle * __restrict__ vehicles,
+    LC::VehicleSoA vehicles,
     uint numPeople,
     LC::LiveVizVehicle * __restrict__ out,
     uint * __restrict__ count);
@@ -232,7 +438,9 @@ void b18InitCUDA_n(
   if (firstInitialization) {
     printCudaEnvironment(maxGpus, ngpus);
   }
-  trafficVehicleVec_d_gpus = new LC::B18TrafficVehicle*[ngpus];
+  if (vehicleStates == nullptr) {
+    vehicleStates = new LC::VehicleSoA[ngpus]();
+  }
   indexPathVec_d = new uint*[ngpus];
   edgesData_d = new LC::B18EdgeData*[ngpus];
   edgesData_d_size= new uint[ngpus];
@@ -262,7 +470,6 @@ void b18InitCUDA_n(
   laneMapDirtyCount_d = new uint*[ngpus];
   intersections_d  = new LC::B18IntersectionData*[ngpus];
   trafficLights_d = new uchar*[ngpus];
-  vehicles_vec = new thrust::device_vector<LC::B18TrafficVehicle>*[ngpus];
 
   cudaStream_t *streams = new cudaStream_t[ngpus];
   for(int i = 0; i < ngpus; i++){
@@ -273,51 +480,21 @@ void b18InitCUDA_n(
   const uint numStepsPerSample = 30.0f / deltaTime; //each min
   const uint numStepsTogether = 12; //change also in density (10 per hour)
   { // people
-    size_t size = trafficVehicleVec.size() * sizeof(LC::B18TrafficVehicle);
-    
-    if (firstInitialization){
-      gpuErrchk(cudaMallocManaged(&trafficVehicleVec_d, size));
-      memcpy(trafficVehicleVec_d, trafficVehicleVec.data(), size);
-    }
-
-    // Calculate the size of each half
     num_people_gpu = int(trafficVehicleVec.size() / ngpus);
-    for(int i = 0; i < ngpus; i++){
-        size_gpu_part[i]=0;
+    std::vector<std::vector<LC::B18TrafficVehicle>> partitioned(ngpus);
+    for (const LC::B18TrafficVehicle &trafficPerson_i : trafficVehicleVec) {
+      const int targetPartition =
+          vertexIdToPar[trafficPerson_i.init_intersection];
+      partitioned[targetPartition].push_back(trafficPerson_i);
     }
-    // size_gpu_part[ngpus-1] = (trafficVehicleVec.size() - num_people_gpu *(ngpus-1)) * sizeof(LC::B18TrafficVehicle);
-
-    // Allocate memory for each half on the respective GPU
-    //LC::B18TrafficVehicle **trafficVehicleVec_d_gpus[ngpus];
-
-    // Copy the first half to GPU 0 and the second half to GPU 1
-
-    // compute initial size of trafficPerson on each gpu
-    for(const LC::B18TrafficVehicle trafficPerson_i : trafficVehicleVec){
-      unsigned int init_intersectionId=trafficPerson_i.init_intersection;
-      int targetPartition=vertexIdToPar[init_intersectionId];
-      size_gpu_part[targetPartition]+= sizeof(LC::B18TrafficVehicle);
-    }
-    for(int i = 0; i < ngpus; i++){
-      trafficVehicleVec_d_gpus[i] = new LC::B18TrafficVehicle[size_gpu_part[i]/sizeof(LC::B18TrafficVehicle)];
-    }
-    int* personIndex = new int[ngpus]();
-    for(const LC::B18TrafficVehicle trafficPerson_i : trafficVehicleVec){
-      // for(int j = 0; j < size_gpu_part[i]/sizeof(LC::B18TrafficVehicle); j++){
-        unsigned int init_intersectionId=trafficPerson_i.init_intersection;
-        int targetPartition=vertexIdToPar[init_intersectionId];
-        trafficVehicleVec_d_gpus[targetPartition][personIndex[targetPartition]++] = trafficPerson_i; 
-    }
-    delete[] personIndex; 
-    personIndex = nullptr;
-    for(int i = 0; i < ngpus; i++){
+    for (int i = 0; i < ngpus; i++) {
       cudaSetDevice(i);
-      vehicles_vec[i] = new thrust::device_vector<LC::B18TrafficVehicle>(size_gpu_part[i]/sizeof(LC::B18TrafficVehicle));
-      thrust::copy(trafficVehicleVec_d_gpus[i], trafficVehicleVec_d_gpus[i] + size_gpu_part[i]/sizeof(LC::B18TrafficVehicle), vehicles_vec[i]->begin());
+      freeVehicleSoA(vehicleStates[i]);
+      vehicleStates[i] = allocVehicleSoA(partitioned[i].size());
+      uploadVehiclesToSoA(vehicleStates[i], partitioned[i]);
+      size_gpu_part[i] =
+          partitioned[i].size() * sizeof(LC::B18TrafficVehicle);
     }
-    
-    
-      
   }
   { 
     for(int i = 0; i < ngpus; i++){
@@ -532,44 +709,24 @@ void b18InitCUDA(
   const uint numStepsPerSample = 30.0f / deltaTime; //each min
   const uint numStepsTogether = 12; //change also in density (10 per hour)
   { // people
-    size_t size = trafficVehicleVec.size() * sizeof(LC::B18TrafficVehicle);
-    // if (firstInitialization) gpuErrchk(cudaMalloc((void **) &trafficVehicleVec_d, size));   // Allocate array on device
-
-    // gpuErrchk(cudaMemcpy(trafficVehicleVec_d, trafficVehicleVec.data(), size, cudaMemcpyHostToDevice));
-    if (firstInitialization){
-      gpuErrchk(cudaMallocManaged(&trafficVehicleVec_d, size));
-      memcpy(trafficVehicleVec_d, trafficVehicleVec.data(), size);
+    if (vehicleStates == nullptr) {
+      vehicleStates = new LC::VehicleSoA[ngpus]();
     }
-    // cudaSetDevice(0);
-    // gpuErrchk(cudaMemPrefetchAsync(trafficVehicleVec_d, size, 0, streams[0]));
-    // cudaSetDevice(1);
-    // gpuErrchk(cudaMemPrefetchAsync(trafficVehicleVec_d, size, 1, streams[1]));
-
-    // Calculate the size of each half
     num_people_gpu = int(trafficVehicleVec.size() / ngpus);
-    for(int i = 0; i < ngpus; i++){
-        size_gpu_part[i] = num_people_gpu * sizeof(LC::B18TrafficVehicle);
+    std::vector<std::vector<LC::B18TrafficVehicle>> partitioned(ngpus);
+    for (int p = 0; p < (int)trafficVehicleVec.size(); ++p) {
+      int targetPartition = num_people_gpu == 0 ? std::min(p, ngpus - 1)
+                                                : p / num_people_gpu;
+      if (targetPartition >= ngpus) targetPartition = ngpus - 1;
+      partitioned[targetPartition].push_back(trafficVehicleVec[p]);
     }
-    size_gpu_part[ngpus-1] = (trafficVehicleVec.size() - num_people_gpu *(ngpus-1)) * sizeof(LC::B18TrafficVehicle);
-
-    // Allocate memory for each half on the respective GPU
-    //LC::B18TrafficVehicle **trafficVehicleVec_d_gpus[ngpus];
-
-    // Copy the first half to GPU 0 and the second half to GPU 1
-    for(int i = 0; i < ngpus; i++){
+    for (int i = 0; i < ngpus; i++) {
       gpuErrchk(cudaSetDevice(i));
-      gpuErrchk(cudaMallocManaged(&trafficVehicleVec_d_gpus[i], size_gpu_part[i]));
-      // trafficVehicleVec.data() returns a pointer to the memory of the data of the struct object
-      // struct supports plain assignment
-      for(int j = 0; j < size_gpu_part[i]/sizeof(LC::B18TrafficVehicle); j++){
-        trafficVehicleVec_d_gpus[i][j] = trafficVehicleVec[i * num_people_gpu + j];
-      }
-#if CUDART_VERSION >= 13000
-      gpuErrchk(cudaMemPrefetchAsync(trafficVehicleVec_d_gpus[i], size_gpu_part[i],
-                                     cudaMemLocation{cudaMemLocationTypeDevice, i}, 0, streams[i]));
-#else
-      gpuErrchk(cudaMemPrefetchAsync(trafficVehicleVec_d_gpus[i], size_gpu_part[i], i, streams[i]));
-#endif
+      freeVehicleSoA(vehicleStates[i]);
+      vehicleStates[i] = allocVehicleSoA(partitioned[i].size());
+      uploadVehiclesToSoA(vehicleStates[i], partitioned[i]);
+      size_gpu_part[i] =
+          partitioned[i].size() * sizeof(LC::B18TrafficVehicle);
     }
   }
   { 
@@ -672,6 +829,13 @@ void b18updateStructuresCUDA(std::vector<LC::B18TrafficVehicle>& trafficVehicleV
   size_t sizeIn = indexPathVec.size() * sizeof(uint);
   size_t sizeD = edgesData.size() * sizeof(LC::B18EdgeData);
   size_t size = trafficVehicleVec.size() * sizeof(LC::B18TrafficVehicle);
+  num_people_gpu = int(trafficVehicleVec.size() / ngpus);
+  std::vector<std::vector<LC::B18TrafficVehicle>> partitioned(ngpus);
+  for (int p = 0; p < (int)trafficVehicleVec.size(); ++p) {
+    int targetPartition = num_people_gpu == 0 ? ngpus - 1 : p / num_people_gpu;
+    if (targetPartition >= ngpus) targetPartition = ngpus - 1;
+    partitioned[targetPartition].push_back(trafficVehicleVec[p]);
+  }
   for(int i=0; i < ngpus; i++){
     cudaSetDevice(i);
     cudaStreamCreate( &streams[i] );
@@ -685,18 +849,11 @@ void b18updateStructuresCUDA(std::vector<LC::B18TrafficVehicle>& trafficVehicleV
     gpuErrchk(cudaMalloc((void **) &edgesData_d[i], sizeD));
     gpuErrchk(cudaMemcpyAsync(edgesData_d[i], edgesData.data(), sizeD, cudaMemcpyHostToDevice, streams[i]));
     // copy traffic person vector
-    cudaFree(trafficVehicleVec_d_gpus[i]);
-    
-    gpuErrchk(cudaMallocManaged(&trafficVehicleVec_d_gpus[i], size_gpu_part[i]));
-    for(int j = 0; j < size_gpu_part[i]/sizeof(LC::B18TrafficVehicle); j++){
-        trafficVehicleVec_d_gpus[i][j] = trafficVehicleVec[i * num_people_gpu + j];
-    }
-#if CUDART_VERSION >= 13000
-    gpuErrchk(cudaMemPrefetchAsync(trafficVehicleVec_d_gpus[i], size_gpu_part[i],
-                                   cudaMemLocation{cudaMemLocationTypeDevice, i}, 0, streams[i]));
-#else
-    gpuErrchk(cudaMemPrefetchAsync(trafficVehicleVec_d_gpus[i], size_gpu_part[i], i, streams[i]));
-#endif
+    freeVehicleSoA(vehicleStates[i]);
+    vehicleStates[i] = allocVehicleSoA(partitioned[i].size());
+    uploadVehiclesToSoA(vehicleStates[i], partitioned[i]);
+    size_gpu_part[i] =
+        partitioned[i].size() * sizeof(LC::B18TrafficVehicle);
   }
   printMemoryUsage();
 }
@@ -705,14 +862,16 @@ void b18updateStructuresCUDA_n(const std::vector<int>& vertexIdToPar,std::vector
   //indexPathVec
   cudaStream_t *streams = new cudaStream_t[ngpus];
   size_t sizeIn = indexPathVec.size() * sizeof(uint);
-  size_t size = trafficVehicleVec.size() * sizeof(LC::B18TrafficVehicle);
-  //update size of vehicle on gpu(because of ghost)
+  std::vector<std::vector<LC::B18TrafficVehicle>> partitioned(ngpus);
   for (const personPath & aPersonPath: allPathsInVertexes){
-    if(aPersonPath.pathInVertexes.size()>1){
-      int initPar=vertexIdToPar[trafficVehicleVec[aPersonPath.person_id].init_intersection];
-      int secondPar=vertexIdToPar[aPersonPath.pathInVertexes[1]];
-      if(initPar!=secondPar){
-        size_gpu_part[secondPar]+=sizeof(LC::B18TrafficVehicle);
+    const LC::B18TrafficVehicle &vehicle =
+        trafficVehicleVec[aPersonPath.person_id];
+    int initPar = vertexIdToPar[vehicle.init_intersection];
+    partitioned[initPar].push_back(vehicle);
+    if (aPersonPath.pathInVertexes.size() > 1) {
+      int secondPar = vertexIdToPar[aPersonPath.pathInVertexes[1]];
+      if (initPar != secondPar) {
+        partitioned[secondPar].push_back(vehicle);
       }
     }
   }
@@ -729,34 +888,18 @@ void b18updateStructuresCUDA_n(const std::vector<int>& vertexIdToPar,std::vector
     size_t sizeD = edgesData_n[i].size() * sizeof(LC::B18EdgeData);
     gpuErrchk(cudaMalloc((void **) &edgesData_d[i], sizeD));
     gpuErrchk(cudaMemcpyAsync(edgesData_d[i], edgesData_n[i].data(), sizeD, cudaMemcpyHostToDevice, streams[i]));
-    
-    // copy traffic person vector
-    delete vehicles_vec[i];
-    delete[] trafficVehicleVec_d_gpus[i];
-   trafficVehicleVec_d_gpus[i] = new LC::B18TrafficVehicle[size_gpu_part[i]/sizeof(LC::B18TrafficVehicle)];
   }
-  
-  uint* personIndex = new uint[ngpus]();
-  for (const personPath & aPersonPath: allPathsInVertexes){
-    int initPar=vertexIdToPar[trafficVehicleVec[aPersonPath.person_id].init_intersection];
-    trafficVehicleVec_d_gpus[initPar][personIndex[initPar]++] = trafficVehicleVec[aPersonPath.person_id]; 
-    if(aPersonPath.pathInVertexes.size()>1){
-      int secondPar=vertexIdToPar[aPersonPath.pathInVertexes[1]];
-      if(initPar!=secondPar){
-        trafficVehicleVec_d_gpus[secondPar][personIndex[secondPar]++] = trafficVehicleVec[aPersonPath.person_id]; 
-      }
-    }
-    
+  for(int i = 0; i < ngpus; i++){
+    cudaSetDevice(i);
+    freeVehicleSoA(vehicleStates[i]);
+    vehicleStates[i] = allocVehicleSoA(partitioned[i].size());
+    uploadVehiclesToSoA(vehicleStates[i], partitioned[i]);
+    size_gpu_part[i] =
+        partitioned[i].size() * sizeof(LC::B18TrafficVehicle);
+    std::cout << "Vehicles on gpu " << i << ": " << partitioned[i].size()
+              << std::endl;
   }
-    delete[] personIndex; 
-    personIndex = nullptr;
-    for(int i = 0; i < ngpus; i++){
-      cudaSetDevice(i);
-      std::cout<<"Vehicles on gpu "<<i<<": "<<size_gpu_part[i]/sizeof(LC::B18TrafficVehicle)<<std::endl;
-      vehicles_vec[i] = new thrust::device_vector<LC::B18TrafficVehicle>(size_gpu_part[i]/sizeof(LC::B18TrafficVehicle));
-      thrust::copy(trafficVehicleVec_d_gpus[i], trafficVehicleVec_d_gpus[i] + size_gpu_part[i]/sizeof(LC::B18TrafficVehicle), vehicles_vec[i]->begin());
-    }
-    for(int i = 0; i < ngpus; i++){
+  for(int i = 0; i < ngpus; i++){
     cudaSetDevice(i);
     gpuErrchk(cudaStreamSynchronize(streams[i]));
     gpuErrchk(cudaStreamDestroy(streams[i]));
@@ -768,7 +911,6 @@ void b18updateStructuresCUDA_n(const std::vector<int>& vertexIdToPar,std::vector
 }
 
 void b18FinishCUDA(void) {
-  cudaFree(trafficVehicleVec_d);
   cudaFree(liveVizVehicles_d);
   cudaFree(liveVizCount_d);
   liveVizVehicles_d = nullptr;
@@ -794,8 +936,7 @@ void b18FinishCUDA(void) {
     cudaFree(laneMapDirty_d[i]);
     cudaFree(laneMapDirtyCount_d[i]);
     cudaFree(laneIdMapper_d[i]);
-    delete vehicles_vec[i];
-    delete[] trafficVehicleVec_d_gpus[i];
+    freeVehicleSoA(vehicleStates[i]);
     delete[] laneIdMapper[i];
   }
   cudaFree(accSpeedPerLinePerTimeInterval_d);
@@ -830,8 +971,8 @@ void b18FinishCUDA(void) {
   delete[] laneMapDirtyCount_d;
   delete[] intersections_d;
   delete[] trafficLights_d;
-  delete[] vehicles_vec;
-  delete[] trafficVehicleVec_d_gpus;
+  delete[] vehicleStates;
+  vehicleStates = nullptr;
   delete[] gpuStreams;
   gpuStreams = nullptr;
 }
@@ -844,16 +985,17 @@ void b18GetDataCUDA(std::vector<LC::B18TrafficVehicle>& trafficVehicleVec, std::
   // Gather vehicles from all GPU partitions back to host
   int totalVehicles = 0;
   for (int i = 0; i < ngpus; i++) {
-    totalVehicles += vehicles_vec[i]->size();
+    totalVehicles += static_cast<int>(vehicleStates[i].size);
   }
 
   trafficVehicleVec.resize(totalVehicles);
   int cursor = 0;
   for (int i = 0; i < ngpus; i++) {
     cudaSetDevice(i);
-    thrust::copy(vehicles_vec[i]->begin(), vehicles_vec[i]->end(),
-                 trafficVehicleVec.begin() + cursor);
-    cursor += vehicles_vec[i]->size();
+    const int count = static_cast<int>(vehicleStates[i].size);
+    downloadVehiclesFromSoA(vehicleStates[i], 0, count,
+                            trafficVehicleVec.data() + cursor);
+    cursor += count;
   }
 
   // Sort by ID then deduplicate ghost copies in O(n log n) using
@@ -873,7 +1015,7 @@ void b18GetDataCUDA(std::vector<LC::B18TrafficVehicle>& trafficVehicleVec, std::
 void b18GetLiveVizDataCUDA(std::vector<LC::LiveVizVehicle>& vehicles) {
   if (ngpus == 1) {
     cudaSetDevice(0);
-    const uint numPeople = vehicles_vec[0]->size();
+    const uint numPeople = static_cast<uint>(vehicleStates[0].size);
     if (!liveVizCount_d) {
       gpuErrchk(cudaMalloc(&liveVizCount_d, sizeof(uint)));
     }
@@ -888,11 +1030,9 @@ void b18GetLiveVizDataCUDA(std::vector<LC::LiveVizVehicle>& vehicles) {
       return;
     }
 
-    LC::B18TrafficVehicle *vehiclesPtr =
-        thrust::raw_pointer_cast(vehicles_vec[0]->data());
     gpuErrchk(cudaMemsetAsync(liveVizCount_d, 0, sizeof(uint), gpuStreams[0]));
     kernel_compactLiveViz<<<(numPeople + 255) / 256, 256, 0, gpuStreams[0]>>>(
-        vehiclesPtr, numPeople, liveVizVehicles_d, liveVizCount_d);
+        vehicleStates[0], numPeople, liveVizVehicles_d, liveVizCount_d);
     gpuErrchk(cudaPeekAtLastError());
 
     uint count = 0;
@@ -1262,16 +1402,16 @@ __device__ __forceinline__ void markLaneDirty(uint pos, uint *dirtyList, uint *d
 }
 
 __global__ void kernel_compactLiveViz(
-    const LC::B18TrafficVehicle * __restrict__ vehicles,
+    LC::VehicleSoA vehicles,
     uint numPeople,
     LC::LiveVizVehicle * __restrict__ out,
     uint * __restrict__ count) {
   const uint i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= numPeople) return;
-  const LC::B18TrafficVehicle &v = vehicles[i];
-  if (v.active != 1) return;
+  if (vehicles.active[i] != 1) return;
   const uint slot = atomicAdd(count, 1u);
-  out[slot] = {static_cast<int32_t>(v.id), v.indexPathCurr, v.posInLaneM, v.v};
+  out[slot] = {static_cast<int32_t>(vehicles.id[i]), vehicles.indexPathCurr[i],
+               vehicles.posInLaneM[i], vehicles.v[i]};
 }
 
 __global__ void clearDirtyLaneMap(uchar *laneMap, const uint *dirtyList, const uint *dirtyCount) {
@@ -1288,7 +1428,7 @@ __global__ void kernel_trafficSimulation(
   float currentTime,
   uint mapToReadShift,
   uint mapToWriteShift,
-  LC::B18TrafficVehicle * __restrict__ trafficVehicleVec,
+  LC::VehicleSoA vehicles,
   const uint * __restrict__ indexPathVec,
   uint indexPathVec_d_size,
   LC::B18EdgeData * __restrict__ edgesData,
@@ -1316,35 +1456,35 @@ __global__ void kernel_trafficSimulation(
   int p = blockIdx.x * blockDim.x + threadIdx.x;
   if (p >= numPeople) return; //CUDA check (inside margins)
   assert( numPeople > p);
-  if (trafficVehicleVec[p].active == 2) return; // trip finished
-  if (trafficVehicleVec[p].time_departure > currentTime) return; //1.1 just continue waiting 
+  if (vehicles.active[p] == 2) return; // trip finished
+  if (vehicles.time_departure[p] > currentTime) return; //1.1 just continue waiting
   // check that the current path index does not exceed the size of the path index vector
-  assert(trafficVehicleVec[p].indexPathCurr < indexPathVec_d_size);
-  if (indexPathVec[trafficVehicleVec[p].indexPathCurr] == END_OF_PATH) {
-    float elapsed_s = (trafficVehicleVec[p].end_time_on_prev_edge - trafficVehicleVec[p].start_time_on_prev_edge); //multiply by delta_time to get seconds elapsed (not half seconds)
-    if(trafficVehicleVec[p].prevEdge >= edgesData_d_size){
-      printf("prevEdge %d is bigger than edgesData size %d\n", trafficVehicleVec[p].prevEdge, edgesData_d_size);
+  assert(vehicles.indexPathCurr[p] < indexPathVec_d_size);
+  if (indexPathVec[vehicles.indexPathCurr[p]] == END_OF_PATH) {
+    float elapsed_s = (vehicles.end_time_on_prev_edge[p] - vehicles.start_time_on_prev_edge[p]); //multiply by delta_time to get seconds elapsed (not half seconds)
+    if(vehicles.prevEdge[p] >= edgesData_d_size){
+      printf("prevEdge %d is bigger than edgesData size %d\n", vehicles.prevEdge[p], edgesData_d_size);
     }
-    assert(trafficVehicleVec[p].prevEdge < edgesData_d_size);
-    if (trafficVehicleVec[p].window_flag < 64) {
-      if (trafficVehicleVec[p].window_flag == 0) {
-          trafficVehicleVec[p].curEdge = trafficVehicleVec[p].prevEdge;
-          trafficVehicleVec[p].travel_time[trafficVehicleVec[p].window_flag] = elapsed_s - trafficVehicleVec[p].time_departure;
-          trafficVehicleVec[p].window_flag++;
+    assert(vehicles.prevEdge[p] < edgesData_d_size);
+    if (vehicles.window_flag[p] < 64) {
+      if (vehicles.window_flag[p] == 0) {
+          vehicles.curEdge[p] = vehicles.prevEdge[p];
+          vehicles.travel_time[p][vehicles.window_flag[p]] = elapsed_s - vehicles.time_departure[p];
+          vehicles.window_flag[p]++;
       } else {
-          if (trafficVehicleVec[p].curEdge  != trafficVehicleVec[p].prevEdge) {
-          trafficVehicleVec[p].curEdge = trafficVehicleVec[p].prevEdge;
-          trafficVehicleVec[p].travel_time[trafficVehicleVec[p].window_flag] = elapsed_s;
-          trafficVehicleVec[p].window_flag++;    
+          if (vehicles.curEdge[p]  != vehicles.prevEdge[p]) {
+          vehicles.curEdge[p] = vehicles.prevEdge[p];
+          vehicles.travel_time[p][vehicles.window_flag[p]] = elapsed_s;
+          vehicles.window_flag[p]++;
         }
       }
     }
 
-    trafficVehicleVec[p].active = 2; //finished
+    vehicles.active[p] = 2; //finished
     return;
   }
   // set up next edge info
-  uint indexCurrentEdge = trafficVehicleVec[p].indexPathCurr;
+  uint indexCurrentEdge = vehicles.indexPathCurr[p];
   assert(indexCurrentEdge < indexPathVec_d_size);
   uint currentEdge = indexPathVec[indexCurrentEdge];
   uint currentEdge_d=-1;
@@ -1352,18 +1492,18 @@ __global__ void kernel_trafficSimulation(
   // FIXME-YIBO: to verify its not updated before declaration in the original code
   bool isUAM = edgesData[currentEdge_d].maxSpeedMperSec < 0; // 0.44704 * 50
   if(isUAM){
-    trafficVehicleVec[p].v = edgesData[currentEdge].maxSpeedMperSec * -1;
+    vehicles.v[p] = edgesData[currentEdge].maxSpeedMperSec * -1;
     intersections[edgesData[currentEdge_d].nextIntersMapped].isVertiport = true;
     intersections[edgesData[currentEdge_d].prevIntersMapped].isVertiport = true;
   }
 
   //2.1. check if person should still wait or should start
-  if (trafficVehicleVec[p].active == 0) {
+  if (vehicles.active[p] == 0) {
     //1.2 find first edge
-    assert(trafficVehicleVec[p].indexPathInit != INIT_EDGE_INDEX_NOT_SET);
-    trafficVehicleVec[p].indexPathCurr = trafficVehicleVec[p].indexPathInit; // reset index.
-    uint indexFirstEdge = trafficVehicleVec[p].indexPathCurr;
-    indexCurrentEdge = trafficVehicleVec[p].indexPathCurr;
+    assert(vehicles.indexPathInit[p] != INIT_EDGE_INDEX_NOT_SET);
+    vehicles.indexPathCurr[p] = vehicles.indexPathInit[p]; // reset index.
+    uint indexFirstEdge = vehicles.indexPathCurr[p];
+    indexCurrentEdge = vehicles.indexPathCurr[p];
     currentEdge = indexPathVec[indexCurrentEdge];
     currentEdge_d=laneMapper[currentEdge];
     isUAM = edgesData[currentEdge_d].maxSpeedMperSec < 0;
@@ -1381,33 +1521,33 @@ __global__ void kernel_trafficSimulation(
       firstEdge_d=laneMapper[firstEdge];
       // getLaneIdToLaneIdInGpuValue(laneIdToLaneIdInGpu_d_keys, laneIdToLaneIdInGpu_d_values, wholeLaneMap_size,firstEdge,firstEdge_d); // turn overall edgeId(laneId) to edge(lane) index in edgesData[i]
       // if(firstEdge_d==-1){
-      //   printf("%d %d %f %d: %u\n",p, gpuIndex,currentTime,trafficVehicleVec[p].id,firstEdge);
+      //   printf("%d %d %f %d: %u\n",p, gpuIndex,currentTime,vehicles.id[p],firstEdge);
       // }
       assert(firstEdge_d!=-1);
     }
     
-    trafficVehicleVec[p].last_time_simulated = currentTime;
+    vehicles.last_time_simulated[p] = currentTime;
     
     if (firstEdge == END_OF_PATH) {
-      float elapsed_s = (trafficVehicleVec[p].end_time_on_prev_edge - trafficVehicleVec[p].start_time_on_prev_edge); //multiply by delta_time to get seconds elapsed (not half seconds)
-      if(trafficVehicleVec[p].prevEdge >= edgesData_d_size){
-        printf("prevEdge %d is bigger than edgesData size %d\n", trafficVehicleVec[p].prevEdge, edgesData_d_size);
+      float elapsed_s = (vehicles.end_time_on_prev_edge[p] - vehicles.start_time_on_prev_edge[p]); //multiply by delta_time to get seconds elapsed (not half seconds)
+      if(vehicles.prevEdge[p] >= edgesData_d_size){
+        printf("prevEdge %d is bigger than edgesData size %d\n", vehicles.prevEdge[p], edgesData_d_size);
       }
-      assert(trafficVehicleVec[p].prevEdge < edgesData_d_size);
-      if (trafficVehicleVec[p].window_flag < 64) {
-        if (trafficVehicleVec[p].window_flag == 0) {
-            trafficVehicleVec[p].curEdge = trafficVehicleVec[p].prevEdge;
-            trafficVehicleVec[p].travel_time[trafficVehicleVec[p].window_flag] = elapsed_s - trafficVehicleVec[p].time_departure;
-            trafficVehicleVec[p].window_flag++;
+      assert(vehicles.prevEdge[p] < edgesData_d_size);
+      if (vehicles.window_flag[p] < 64) {
+        if (vehicles.window_flag[p] == 0) {
+            vehicles.curEdge[p] = vehicles.prevEdge[p];
+            vehicles.travel_time[p][vehicles.window_flag[p]] = elapsed_s - vehicles.time_departure[p];
+            vehicles.window_flag[p]++;
         } else {
-            if (trafficVehicleVec[p].curEdge  != trafficVehicleVec[p].prevEdge) {
-            trafficVehicleVec[p].curEdge = trafficVehicleVec[p].prevEdge;
-            trafficVehicleVec[p].travel_time[trafficVehicleVec[p].window_flag] = elapsed_s;
-            trafficVehicleVec[p].window_flag++;    
+            if (vehicles.curEdge[p]  != vehicles.prevEdge[p]) {
+            vehicles.curEdge[p] = vehicles.prevEdge[p];
+            vehicles.travel_time[p][vehicles.window_flag[p]] = elapsed_s;
+            vehicles.window_flag[p]++;
           }
         }
       }  
-      trafficVehicleVec[p].active = 2;
+      vehicles.active[p] = 2;
       return;
     }
 
@@ -1443,16 +1583,16 @@ __global__ void kernel_trafficSimulation(
       if (countEmptyCells < numCellsEmptyToBePlaced) {
         continue;
       }
-      trafficVehicleVec[p].numOfLaneInEdge = lN;
-      trafficVehicleVec[p].posInLaneM = b; //m
-      uchar vInMpS = (uchar) (trafficVehicleVec[p].v * 3); //speed in m/s *3 (to keep more precision
+      vehicles.numOfLaneInEdge[p] = lN;
+      vehicles.posInLaneM[p] = b; //m
+      uchar vInMpS = (uchar) (vehicles.v[p] * 3); //speed in m/s *3 (to keep more precision
       int laneMapPosition2 = mapToWriteShift + kMaxMapWidthM * (firstEdge_d + lN) + b;
       assert(laneMapPosition2 < laneMap_d_size);
       uchar ifUpdate = atomicCASUchar(&laneMap[laneMapPosition2], -1, vInMpS); // if target position is empty, update vlue;
       if (ifUpdate){// update successfully
         placed = true;
         markLaneDirty(laneMapPosition2, laneMapDirtyList, laneMapDirtyCount, laneMapDirtyCapacity);
-        int initPar=vertexIdToPar_d[trafficVehicleVec[p].init_intersection];
+        int initPar=vertexIdToPar_d[vehicles.init_intersection[p]];
         if(initPar!=gpuIndex){// if on ghost edge, copy lane data to init par
           int cursor = atomicAdd(ghostLaneCursor,4);
           ghostLaneBuffer[cursor]=initPar;// target gpu index
@@ -1475,58 +1615,58 @@ __global__ void kernel_trafficSimulation(
       return;
     }
     if(isUAM){
-      assert(currentEdge_d + trafficVehicleVec[p].numOfLaneInEdge < trafficLights_d_size);
-      uchar trafficLightState = trafficLights[currentEdge_d + trafficVehicleVec[p].numOfLaneInEdge];
+      assert(currentEdge_d + vehicles.numOfLaneInEdge[p] < trafficLights_d_size);
+      uchar trafficLightState = trafficLights[currentEdge_d + vehicles.numOfLaneInEdge[p]];
 
       if (trafficLightState != 0x00) { //0 ready to go, 1 wait
         printf("UAM not ready to go\n");
         return;
       }
 
-      trafficVehicleVec[p].v = edgesData[currentEdge_d].maxSpeedMperSec * -1;
+      vehicles.v[p] = edgesData[currentEdge_d].maxSpeedMperSec * -1;
 
       // update traffic light to 1
-      trafficLights[currentEdge_d + trafficVehicleVec[p].numOfLaneInEdge] = 0x01;
+      trafficLights[currentEdge_d + vehicles.numOfLaneInEdge[p]] = 0x01;
       printf("UAM ready to go, change traffic light\n");
       intersections[edgesData[currentEdge_d].prevIntersMapped].nextEvent = currentTime + 90.0f;
     }
     else{
-      trafficVehicleVec[p].v = 0;
+      vehicles.v[p] = 0;
     }
-    trafficVehicleVec[p].LC_stateofLaneChanging = 0;
+    vehicles.LC_stateofLaneChanging[p] = 0;
 
     //1.5 active car
-    trafficVehicleVec[p].active = 1;
-    trafficVehicleVec[p].isInIntersection = 0;
-    trafficVehicleVec[p].num_steps = 1;
-    trafficVehicleVec[p].co = 0.0f;
-    trafficVehicleVec[p].gas = 0.0f;
+    vehicles.active[p] = 1;
+    vehicles.isInIntersection[p] = 0;
+    vehicles.num_steps[p] = 1;
+    vehicles.co[p] = 0.0f;
+    vehicles.gas[p] = 0.0f;
     
-    assert(trafficVehicleVec[p].indexPathCurr + 1 < indexPathVec_d_size);
-    if (indexPathVec[trafficVehicleVec[p].indexPathCurr + 1] != END_OF_PATH) {
-      trafficVehicleVec[p].LC_initOKLanes = 0xFF;
-      trafficVehicleVec[p].LC_endOKLanes = 0xFF;
+    assert(vehicles.indexPathCurr[p] + 1 < indexPathVec_d_size);
+    if (indexPathVec[vehicles.indexPathCurr[p] + 1] != END_OF_PATH) {
+      vehicles.LC_initOKLanes[p] = 0xFF;
+      vehicles.LC_endOKLanes[p] = 0xFF;
     }
-    trafficVehicleVec[p].path_length_gpu = 0;
+    vehicles.path_length_gpu[p] = 0;
 
-    trafficVehicleVec[p].prevEdge = firstEdge;
+    vehicles.prevEdge[p] = firstEdge;
     return;
   }
-  // if(trafficVehicleVec[p].id==0){
-  //   printf("%hu %f %f %f \n",trafficVehicleVec[p].num_steps,trafficVehicleVec[p].v,currentTime,trafficVehicleVec[p].last_time_simulated);
+  // if(vehicles.id[p]==0){
+  //   printf("%hu %f %f %f \n",vehicles.num_steps[p],vehicles.v[p],currentTime,vehicles.last_time_simulated[p]);
   // }
   bool ifPassIntersection=false;
-  trafficVehicleVec[p].currentEdge=currentEdge;
-  if(trafficVehicleVec[p].id==410){
+  vehicles.currentEdge[p]=currentEdge;
+  if(vehicles.id[p]==410){
   }
   // getLaneIdToLaneIdInGpuValue(laneIdToLaneIdInGpu_d_keys, laneIdToLaneIdInGpu_d_values, wholeLaneMap_size,currentEdge,currentEdge_d); //get edge index in edgesData_d
   if(currentEdge_d==-1){
-    printf("gpu %d: %d %u %d %u\n",gpuIndex, trafficVehicleVec[p].id,currentEdge,indexCurrentEdge,trafficVehicleVec[p].prevEdge);
+    printf("gpu %d: %d %u %d %u\n",gpuIndex, vehicles.id[p],currentEdge,indexCurrentEdge,vehicles.prevEdge[p]);
   }
   assert(currentEdge_d!=-1);
   assert(currentEdge_d < edgesData_d_size);
   
-  uint indexNextEdge = trafficVehicleVec[p].indexPathCurr + 1;
+  uint indexNextEdge = vehicles.indexPathCurr[p] + 1;
   assert(indexNextEdge < indexPathVec_d_size);
   uint nextEdge = indexPathVec[indexNextEdge];
   uint nextEdge_d=-1;
@@ -1546,24 +1686,24 @@ __global__ void kernel_trafficSimulation(
   }
   assert(nextEdge_d < edgesData_d_size || nextEdge == END_OF_PATH);
 
-  uint prevEdge = trafficVehicleVec[p].prevEdge;
+  uint prevEdge = vehicles.prevEdge[p];
   uint prevEdge_d=-1;
   prevEdge_d=laneMapper[prevEdge];
   // getLaneIdToLaneIdInGpuValue(laneIdToLaneIdInGpu_d_keys, laneIdToLaneIdInGpu_d_values, wholeLaneMap_size,prevEdge,prevEdge_d); 
   if(prevEdge_d!=-1){
-    // printf("@@@@%d %u",prevEdge,trafficVehicleVec[p].init_intersection);
+    // printf("@@@@%d %u",prevEdge,vehicles.init_intersection[p]);
     assert(prevEdge_d < edgesData_d_size);
   }
   
 
   if (nextEdge != END_OF_PATH) {
-    trafficVehicleVec[p].LC_initOKLanes = 0xFF;
-    trafficVehicleVec[p].LC_endOKLanes = 0xFF;
+    vehicles.LC_initOKLanes[p] = 0xFF;
+    vehicles.LC_endOKLanes[p] = 0xFF;
   }
 
   //2. it is moving
-  trafficVehicleVec[p].num_steps++;
-  trafficVehicleVec[p].last_time_simulated = fmaxf(currentTime, trafficVehicleVec[p].last_time_simulated);
+  vehicles.num_steps[p]++;
+  vehicles.last_time_simulated[p] = fmaxf(currentTime, vehicles.last_time_simulated[p]);
 
   //2.1 try to move
   float numMToMove;
@@ -1571,23 +1711,23 @@ __global__ void kernel_trafficSimulation(
   
 
   //when we're on a new edge for the first time
-  if (currentEdge == trafficVehicleVec[p].nextEdge) {
-    trafficVehicleVec[p].end_time_on_prev_edge = currentTime - deltaTime;
-    float elapsed_s = (trafficVehicleVec[p].end_time_on_prev_edge - trafficVehicleVec[p].start_time_on_prev_edge); //multiply by delta_time to get seconds elapsed (not half seconds)
-    if(trafficVehicleVec[p].prevEdge >= edgesData_d_size){
-      printf("prevEdge %d is bigger than edgesData size %d\n", trafficVehicleVec[p].prevEdge, edgesData_d_size);
+  if (currentEdge == vehicles.nextEdge[p]) {
+    vehicles.end_time_on_prev_edge[p] = currentTime - deltaTime;
+    float elapsed_s = (vehicles.end_time_on_prev_edge[p] - vehicles.start_time_on_prev_edge[p]); //multiply by delta_time to get seconds elapsed (not half seconds)
+    if(vehicles.prevEdge[p] >= edgesData_d_size){
+      printf("prevEdge %d is bigger than edgesData size %d\n", vehicles.prevEdge[p], edgesData_d_size);
     }
-    assert(trafficVehicleVec[p].prevEdge < edgesData_d_size);
-    if (trafficVehicleVec[p].window_flag < 64) {
-      if (trafficVehicleVec[p].window_flag == 0) {
-          trafficVehicleVec[p].curEdge = trafficVehicleVec[p].prevEdge;
-          trafficVehicleVec[p].travel_time[trafficVehicleVec[p].window_flag] = elapsed_s - trafficVehicleVec[p].time_departure;
-          trafficVehicleVec[p].window_flag++;
+    assert(vehicles.prevEdge[p] < edgesData_d_size);
+    if (vehicles.window_flag[p] < 64) {
+      if (vehicles.window_flag[p] == 0) {
+          vehicles.curEdge[p] = vehicles.prevEdge[p];
+          vehicles.travel_time[p][vehicles.window_flag[p]] = elapsed_s - vehicles.time_departure[p];
+          vehicles.window_flag[p]++;
       } else {
-          if (trafficVehicleVec[p].curEdge  != trafficVehicleVec[p].prevEdge) {
-          trafficVehicleVec[p].curEdge = trafficVehicleVec[p].prevEdge;
-          trafficVehicleVec[p].travel_time[trafficVehicleVec[p].window_flag] = elapsed_s;
-          trafficVehicleVec[p].window_flag++;    
+          if (vehicles.curEdge[p]  != vehicles.prevEdge[p]) {
+          vehicles.curEdge[p] = vehicles.prevEdge[p];
+          vehicles.travel_time[p][vehicles.window_flag[p]] = elapsed_s;
+          vehicles.window_flag[p]++;
         }
       }
     }
@@ -1597,24 +1737,24 @@ __global__ void kernel_trafficSimulation(
     if(prevEdge_d!=-1){
       assert(prevEdge_d< edgesData_d_size);
       if (elapsed_s > MINIMUM_NUMBER_OF_CARS_TO_MEASURE_SPEED) {
-        trafficVehicleVec[p].manual_v = edgesData[prevEdge_d].length / elapsed_s;
+        vehicles.manual_v[p] = edgesData[prevEdge_d].length / elapsed_s;
         edgesData[prevEdge_d].curr_iter_num_cars += 1;
-        edgesData[prevEdge_d].curr_cum_vel += trafficVehicleVec[p].manual_v;
+        edgesData[prevEdge_d].curr_cum_vel += vehicles.manual_v[p];
       }
     }
     
 
-    trafficVehicleVec[p].start_time_on_prev_edge = currentTime;
-    trafficVehicleVec[p].prevEdge = currentEdge;
+    vehicles.start_time_on_prev_edge[p] = currentTime;
+    vehicles.prevEdge[p] = currentEdge;
   }
-  trafficVehicleVec[p].nextEdge = nextEdge;
+  vehicles.nextEdge[p] = nextEdge;
   
   
   // www.vwi.tu-dresden.de/~treiber/MicroApplet/IDM.html
   // IDM
   float thirdTerm = 0;
   // 2.1.1 Find front car
-  int numCellsCheck = max(30.0f, trafficVehicleVec[p].v * deltaTime * 2); //30 or double of the speed*time
+  int numCellsCheck = max(30.0f, vehicles.v[p] * deltaTime * 2); //30 or double of the speed*time
   if(isUAM) numCellsCheck /= 2;
   
   // a) SAME LINE (BEFORE SIGNALING)
@@ -1624,21 +1764,21 @@ __global__ void kernel_trafficSimulation(
   float s;
   float delta_v;
   uchar laneChar;
-  ushort byteInLine = (ushort) floor(trafficVehicleVec[p].posInLaneM);
+  ushort byteInLine = (ushort) floor(vehicles.posInLaneM[p]);
   ushort numOfCells = ceil((edgesData[currentEdge_d].length - intersectionClearance)); //intersectionClearance hardcoded to 7.8f - why?
 
   for (ushort b = byteInLine + 1; (b < numOfCells) && (!found) && (numCellsCheck > 0); b++, numCellsCheck--) {
-    assert(trafficVehicleVec[p].indexPathCurr < indexPathVec_d_size);
+    assert(vehicles.indexPathCurr[p] < indexPathVec_d_size);
     const uint posToSample = mapToReadShift +
       kMaxMapWidthM * (currentEdge_d +
       (((int) (byteInLine / kMaxMapWidthM)) * edgesData[currentEdge_d].numLines) +
-      trafficVehicleVec[p].numOfLaneInEdge) + b % kMaxMapWidthM;
+      vehicles.numOfLaneInEdge[p]) + b % kMaxMapWidthM;
     assert(posToSample < laneMap_d_size);
     laneChar = ldg_lane(laneMap, posToSample);
 
     if (laneChar != 0xFF) {
       s = ((float) (b - byteInLine));
-      delta_v = trafficVehicleVec[p].v - (laneChar / 3.0f);
+      delta_v = vehicles.v[p] - (laneChar / 3.0f);
       found = true;
       noFirstInLaneBeforeSign = true;
       break;
@@ -1650,16 +1790,16 @@ __global__ void kernel_trafficSimulation(
   if (!found && numCellsCheck > 0) { //check if in next line
     if ((nextEdge != END_OF_PATH) &&
       (edgesData[currentEdge_d].nextInters !=
-        trafficVehicleVec[p].end_intersection)) { // we haven't arrived to destination (check next line)
-      ushort nextEdgeLaneToBe = trafficVehicleVec[p].numOfLaneInEdge; //same lane
+        vehicles.end_intersection[p])) { // we haven't arrived to destination (check next line)
+      ushort nextEdgeLaneToBe = vehicles.numOfLaneInEdge[p]; //same lane
 
-      //printf("trafficVehicleVec[p].numOfLaneInEdge %u\n",trafficVehicleVec[p].numOfLaneInEdge);
+      //printf("vehicles.numOfLaneInEdge[p] %u\n",vehicles.numOfLaneInEdge[p]);
       assert(nextEdge_d < edgesData_d_size);
       if (nextEdgeLaneToBe >= edgesData[nextEdge_d].numLines) {
         nextEdgeLaneToBe = edgesData[nextEdge_d].numLines - 1; //change line if there are less roads
       }
 
-      //printf("2trafficVehicleVec[p].numOfLaneInEdge %u\n",trafficVehicleVec[p].numOfLaneInEdge);
+      //printf("2vehicles.numOfLaneInEdge[p] %u\n",vehicles.numOfLaneInEdge[p]);
       ushort numOfCells = ceil(edgesData[nextEdge_d].length);
 
       for (ushort b = 0; (b < numOfCells) && (!found) && (numCellsCheck > 0); b++, numCellsCheck--) {
@@ -1669,7 +1809,7 @@ __global__ void kernel_trafficSimulation(
 
         if (laneChar != 0xFF) {
           s = ((float) (b));
-          delta_v = trafficVehicleVec[p].v - (laneChar / 3.0f);
+          delta_v = vehicles.v[p] - (laneChar / 3.0f);
           found = true;
           break;
         }
@@ -1678,15 +1818,14 @@ __global__ void kernel_trafficSimulation(
     
   }
 
-  LC::B18TrafficVehicle trafficVehicle_original=trafficVehicleVec[p];
   float s_star;
-  if (!isUAM && found && (delta_v > 0 || (delta_v==0 &&trafficVehicleVec[p].v==0))) { //car in front and slower than us
+  if (!isUAM && found && (delta_v > 0 || (delta_v==0 &&vehicles.v[p]==0))) { //car in front and slower than us
     // 2.1.2 calculate dv_dt
     // The following operation is taken from Designing Large-Scale Interactive Traffic Animations for Urban Modeling
     // Section 4.3.1. Car-Following Model formula (2)
     s_star = simParameters.s_0 + max(0.0f,
-      (trafficVehicleVec[p].v * trafficVehicleVec[p].T + (trafficVehicleVec[p].v *
-      delta_v) / (2 * sqrtf(trafficVehicleVec[p].a * trafficVehicleVec[p].b))));
+      (vehicles.v[p] * vehicles.T[p] + (vehicles.v[p] *
+      delta_v) / (2 * sqrtf(vehicles.a[p] * vehicles.b[p]))));
     thirdTerm = powf(((s_star) / (s)), 2);
   }
 
@@ -1694,37 +1833,37 @@ __global__ void kernel_trafficSimulation(
   // Section 4.3.1. Car-Following Model formula (1)
   // And also Architecture for Modular Microsimulation of Real Estate Markets and Transportation
   // Section 6.3.2 Per-vehicle and traffic control simulation formula (7)
-  float dv_dt = trafficVehicleVec[p].a * (1.0f - std::pow((
-    trafficVehicleVec[p].v / edgesData[currentEdge_d].maxSpeedMperSec), 4) - thirdTerm);
+  float dv_dt = vehicles.a[p] * (1.0f - std::pow((
+    vehicles.v[p] / edgesData[currentEdge_d].maxSpeedMperSec), 4) - thirdTerm);
 
   // 2.1.3 update values
   if(!isUAM) {
-    numMToMove = max(0.0f, trafficVehicleVec[p].v * deltaTime + 0.5f * (dv_dt) * deltaTime * deltaTime);
-    trafficVehicleVec[p].v += dv_dt * deltaTime;
+    numMToMove = max(0.0f, vehicles.v[p] * deltaTime + 0.5f * (dv_dt) * deltaTime * deltaTime);
+    vehicles.v[p] += dv_dt * deltaTime;
   }
   else{
-    numMToMove = max(0.0f, trafficVehicleVec[p].v * deltaTime);
+    numMToMove = max(0.0f, vehicles.v[p] * deltaTime);
   }
-  if (!isUAM && trafficVehicleVec[p].v < 0) {
-    trafficVehicleVec[p].v = 0;
+  if (!isUAM && vehicles.v[p] < 0) {
+    vehicles.v[p] = 0;
     dv_dt = 0.0f;
   }
-  trafficVehicleVec[p].cum_v += trafficVehicleVec[p].v;
+  vehicles.cum_v[p] += vehicles.v[p];
   // ignore temporarily
   if (!isUAM && calculatePollution && ((float(currentTime) == int(currentTime)))) { // enabled and each second (assuming deltaTime 0.5f)
-    const float coStep = calculateCOStep(trafficVehicleVec[p].v);
+    const float coStep = calculateCOStep(vehicles.v[p]);
     if (coStep > 0) {
-      trafficVehicleVec[p].co += coStep;
+      vehicles.co[p] += coStep;
     }
-    trafficVehicleVec[p].gas += calculateGasConsumption(dv_dt, trafficVehicleVec[p].v);
+    vehicles.gas[p] += calculateGasConsumption(dv_dt, vehicles.v[p]);
   }
 
-  if (trafficVehicleVec[p].v == 0) { //if not moving not do anything else
-    ushort posInLineCells = (ushort) (trafficVehicleVec[p].posInLaneM);
+  if (vehicles.v[p] == 0) { //if not moving not do anything else
+    ushort posInLineCells = (ushort) (vehicles.posInLaneM[p]);
     const uint posToSample = mapToWriteShift +
       kMaxMapWidthM * (currentEdge_d +
       (((int) (posInLineCells / kMaxMapWidthM)) * edgesData[currentEdge_d].numLines) +
-      trafficVehicleVec[p].numOfLaneInEdge) +
+      vehicles.numOfLaneInEdge[p]) +
       posInLineCells % kMaxMapWidthM;
     assert(posToSample < laneMap_d_size);
     if(laneMap[posToSample]!=0){
@@ -1745,17 +1884,17 @@ __global__ void kernel_trafficSimulation(
   }
 
   // COLOR
-  trafficVehicleVec[p].color = p << 8;
+  vehicles.color[p] = p << 8;
 
   // STOP (check if it is a stop if it can go through)
-  float posInLaneM_previous = trafficVehicleVec[p].posInLaneM;
-  trafficVehicleVec[p].posInLaneM = trafficVehicleVec[p].posInLaneM + numMToMove;
+  float posInLaneM_previous = vehicles.posInLaneM[p];
+  vehicles.posInLaneM[p] = vehicles.posInLaneM[p] + numMToMove;
 
-  unsigned short LC_stateofLaneChanging_previous = trafficVehicleVec[p].LC_stateofLaneChanging;
-  unsigned short numOfLaneInEdge_previous = trafficVehicleVec[p].numOfLaneInEdge;
+  unsigned short LC_stateofLaneChanging_previous = vehicles.LC_stateofLaneChanging[p];
+  unsigned short numOfLaneInEdge_previous = vehicles.numOfLaneInEdge[p];
   //2.2 close to intersection
   //2.2 check if change intersection
-  if (trafficVehicleVec[p].posInLaneM > edgesData[currentEdge_d].length && nextEdge != END_OF_PATH) { //seem to reach intersection
+  if (vehicles.posInLaneM[p] > edgesData[currentEdge_d].length && nextEdge != END_OF_PATH) { //seem to reach intersection
 
       // find front car in next edge
       found = false;
@@ -1763,7 +1902,7 @@ __global__ void kernel_trafficSimulation(
       float delta_v;
       uchar laneChar;
       ushort numOfCells = ceil((edgesData[nextEdge_d].length - intersectionClearance)); //intersectionClearance hardcoded to 7.8f - why?
-      ushort nextEdgeLaneToBe = trafficVehicleVec[p].numOfLaneInEdge;
+      ushort nextEdgeLaneToBe = vehicles.numOfLaneInEdge[p];
       if (nextEdgeLaneToBe >= edgesData[nextEdge_d].numLines) {
         nextEdgeLaneToBe = edgesData[nextEdge_d].numLines - 1; //change line if there are less roads
       }
@@ -1774,62 +1913,62 @@ __global__ void kernel_trafficSimulation(
         laneChar = laneMap[posNextLane];
         if (laneChar != 0xFF) { // there is a car between the intersection and target position in the next edge
           s = ((float) (edgesData[currentEdge_d].length - posInLaneM_previous + b)); //m
-          delta_v = trafficVehicleVec[p].v - (laneChar / 3.0f); //laneChar is in 3*ms (to save space in array)
+          delta_v = vehicles.v[p] - (laneChar / 3.0f); //laneChar is in 3*ms (to save space in array)
           found = true;
           noFirstInLaneBeforeSign = true; 
           break;
         }
       }
       float s_star;
-      if (!isUAM && found && (delta_v > 0 || (delta_v==0 &&trafficVehicleVec[p].v==0))) { //car in front and slower than us
+      if (!isUAM && found && (delta_v > 0 || (delta_v==0 &&vehicles.v[p]==0))) { //car in front and slower than us
         s_star = simParameters.s_0 + max(0.0f,
-          (trafficVehicleVec[p].v * trafficVehicleVec[p].T + (trafficVehicleVec[p].v *
-          delta_v) / (2 * sqrtf(trafficVehicleVec[p].a * trafficVehicleVec[p].b))));
+          (vehicles.v[p] * vehicles.T[p] + (vehicles.v[p] *
+          delta_v) / (2 * sqrtf(vehicles.a[p] * vehicles.b[p]))));
         thirdTerm = powf(((s_star) / (s)), 2);
       }
-      float dv_dt = trafficVehicleVec[p].a * (1.0f - std::pow((
-        trafficVehicleVec[p].v / edgesData[nextEdge_d].maxSpeedMperSec), 4) - thirdTerm);
-      numMToMove = max(0.0f, trafficVehicleVec[p].v * deltaTime + 0.5f * (dv_dt) * deltaTime * deltaTime);
+      float dv_dt = vehicles.a[p] * (1.0f - std::pow((
+        vehicles.v[p] / edgesData[nextEdge_d].maxSpeedMperSec), 4) - thirdTerm);
+      numMToMove = max(0.0f, vehicles.v[p] * deltaTime + 0.5f * (dv_dt) * deltaTime * deltaTime);
       if(!isUAM) numMToMove /= 2;
-      trafficVehicleVec[p].v += dv_dt * deltaTime; 
-      if (!isUAM && trafficVehicleVec[p].v < 0) {
-        trafficVehicleVec[p].v = 0;
+      vehicles.v[p] += dv_dt * deltaTime;
+      if (!isUAM && vehicles.v[p] < 0) {
+        vehicles.v[p] = 0;
         dv_dt = 0.0f;
       }
-      trafficVehicleVec[p].cum_v += trafficVehicleVec[p].v;
-      trafficVehicleVec[p].posInLaneM = posInLaneM_previous + numMToMove;
-      if(trafficVehicleVec[p].posInLaneM < edgesData[currentEdge_d].length){ // not reach intersection
+      vehicles.cum_v[p] += vehicles.v[p];
+      vehicles.posInLaneM[p] = posInLaneM_previous + numMToMove;
+      if(vehicles.posInLaneM[p] < edgesData[currentEdge_d].length){ // not reach intersection
         ifPassIntersection = false;
-        // printf("%d: found front vehicle on edge %u, slow down [%f]\n",trafficVehicleVec[p].id, nextEdge_d, currentTime);
+        // printf("%d: found front vehicle on edge %u, slow down [%f]\n",vehicles.id[p], nextEdge_d, currentTime);
         return;
       }
   }
-  if (trafficVehicleVec[p].posInLaneM > edgesData[currentEdge_d].length) { //really reach intersection
+  if (vehicles.posInLaneM[p] > edgesData[currentEdge_d].length) { //really reach intersection
 
     ifPassIntersection=true;
-    numMToMove = trafficVehicleVec[p].posInLaneM - edgesData[currentEdge_d].length;
-    trafficVehicleVec[p].posInLaneM = numMToMove;
-    trafficVehicleVec[p].dist_traveled += edgesData[currentEdge_d].length;
-    trafficVehicleVec[p].path_length_gpu++;
+    numMToMove = vehicles.posInLaneM[p] - edgesData[currentEdge_d].length;
+    vehicles.posInLaneM[p] = numMToMove;
+    vehicles.dist_traveled[p] += edgesData[currentEdge_d].length;
+    vehicles.path_length_gpu[p]++;
 
     //2.2.1 find next edge
     assert(indexCurrentEdge < indexPathVec_d_size);
     assert(currentEdge_d < edgesData_d_size);
 
-    trafficVehicleVec[p].LC_stateofLaneChanging = 0;
+    vehicles.LC_stateofLaneChanging[p] = 0;
     //2.1 check if end
     if (nextEdge != END_OF_PATH) {
       assert(nextEdge_d < edgesData_d_size);
-      if (trafficVehicleVec[p].numOfLaneInEdge >= edgesData[nextEdge_d].numLines) {
-        trafficVehicleVec[p].numOfLaneInEdge = edgesData[nextEdge_d].numLines - 1; //change line if there are less roads
+      if (vehicles.numOfLaneInEdge[p] >= edgesData[nextEdge_d].numLines) {
+        vehicles.numOfLaneInEdge[p] = edgesData[nextEdge_d].numLines - 1; //change line if there are less roads
       }
 
       //TODO: Test if the following line is doing the conversion wrong
-      uchar vInMpS = (uchar) (trafficVehicleVec[p].v * 3); //speed in m/s to fit in uchar
-      ushort posInLineCells = (ushort) (trafficVehicleVec[p].posInLaneM);
+      uchar vInMpS = (uchar) (vehicles.v[p] * 3); //speed in m/s to fit in uchar
+      ushort posInLineCells = (ushort) (vehicles.posInLaneM[p]);
       const uint posToSample = mapToWriteShift + kMaxMapWidthM *
                               (nextEdge_d + (((int) (posInLineCells / kMaxMapWidthM)) *
-                              edgesData[nextEdge_d].numLines) + trafficVehicleVec[p].numOfLaneInEdge) +
+                              edgesData[nextEdge_d].numLines) + vehicles.numOfLaneInEdge[p]) +
                               posInLineCells % kMaxMapWidthM;  // note the last % should not happen
 
       assert(posToSample < laneMap_d_size);
@@ -1849,43 +1988,43 @@ __global__ void kernel_trafficSimulation(
         }
       }
       else{ // backtracking
-      // printf("%d: found vehicle on edge %u in target position, keep still [%f]\n",trafficVehicleVec[p].id, nextEdge_d, currentTime);
-        trafficVehicleVec[p].cum_v -= trafficVehicleVec[p].v;
-        if(!isUAM) trafficVehicleVec[p].v -= dv_dt * deltaTime;
-        trafficVehicleVec[p].posInLaneM = posInLaneM_previous;
-        trafficVehicleVec[p].dist_traveled -= edgesData[currentEdge_d].length;
-        trafficVehicleVec[p].path_length_gpu--;
-        trafficVehicleVec[p].LC_stateofLaneChanging = LC_stateofLaneChanging_previous;
-        trafficVehicleVec[p].numOfLaneInEdge = numOfLaneInEdge_previous;
+      // printf("%d: found vehicle on edge %u in target position, keep still [%f]\n",vehicles.id[p], nextEdge_d, currentTime);
+        vehicles.cum_v[p] -= vehicles.v[p];
+        if(!isUAM) vehicles.v[p] -= dv_dt * deltaTime;
+        vehicles.posInLaneM[p] = posInLaneM_previous;
+        vehicles.dist_traveled[p] -= edgesData[currentEdge_d].length;
+        vehicles.path_length_gpu[p]--;
+        vehicles.LC_stateofLaneChanging[p] = LC_stateofLaneChanging_previous;
+        vehicles.numOfLaneInEdge[p] = numOfLaneInEdge_previous;
         return;
       }
       // laneMap[posToSample] = vInMpS;
 
-      trafficVehicleVec[p].LC_initOKLanes = 0xFF;
-      trafficVehicleVec[p].LC_endOKLanes = 0xFF;
+      vehicles.LC_initOKLanes[p] = 0xFF;
+      vehicles.LC_endOKLanes[p] = 0xFF;
     } else {
-      float elapsed_s = (trafficVehicleVec[p].end_time_on_prev_edge - trafficVehicleVec[p].start_time_on_prev_edge); //multiply by delta_time to get seconds elapsed (not half seconds)
-      if(trafficVehicleVec[p].prevEdge >= edgesData_d_size){
-        printf("prevEdge %d is bigger than edgesData size %d\n", trafficVehicleVec[p].prevEdge, edgesData_d_size);
+      float elapsed_s = (vehicles.end_time_on_prev_edge[p] - vehicles.start_time_on_prev_edge[p]); //multiply by delta_time to get seconds elapsed (not half seconds)
+      if(vehicles.prevEdge[p] >= edgesData_d_size){
+        printf("prevEdge %d is bigger than edgesData size %d\n", vehicles.prevEdge[p], edgesData_d_size);
       }
-      assert(trafficVehicleVec[p].prevEdge < edgesData_d_size);
-      if (trafficVehicleVec[p].window_flag < 64) {
-        if (trafficVehicleVec[p].window_flag == 0) {
-            trafficVehicleVec[p].curEdge = trafficVehicleVec[p].prevEdge;
-            trafficVehicleVec[p].travel_time[trafficVehicleVec[p].window_flag] = elapsed_s - trafficVehicleVec[p].time_departure;
-            trafficVehicleVec[p].window_flag++;
+      assert(vehicles.prevEdge[p] < edgesData_d_size);
+      if (vehicles.window_flag[p] < 64) {
+        if (vehicles.window_flag[p] == 0) {
+            vehicles.curEdge[p] = vehicles.prevEdge[p];
+            vehicles.travel_time[p][vehicles.window_flag[p]] = elapsed_s - vehicles.time_departure[p];
+            vehicles.window_flag[p]++;
         } else {
-            if (trafficVehicleVec[p].curEdge  != trafficVehicleVec[p].prevEdge) {
-            trafficVehicleVec[p].curEdge = trafficVehicleVec[p].prevEdge;
-            trafficVehicleVec[p].travel_time[trafficVehicleVec[p].window_flag] = elapsed_s;
-            trafficVehicleVec[p].window_flag++;    
+            if (vehicles.curEdge[p]  != vehicles.prevEdge[p]) {
+            vehicles.curEdge[p] = vehicles.prevEdge[p];
+            vehicles.travel_time[p][vehicles.window_flag[p]] = elapsed_s;
+            vehicles.window_flag[p]++;
           }
         }
       }  
-      trafficVehicleVec[p].active = 2;
+      vehicles.active[p] = 2;
     }
-    trafficVehicleVec[p].indexPathCurr++;
-    trafficVehicleVec[p].LC_stateofLaneChanging = 0;
+    vehicles.indexPathCurr[p]++;
+    vehicles.LC_stateofLaneChanging[p] = 0;
  
 
   } else { //does not reach an intersection
@@ -1895,7 +2034,7 @@ __global__ void kernel_trafficSimulation(
     assert(nextEdge_d < edgesData_d_size || nextEdge == END_OF_PATH);
 
     // LANE CHANGING (happens when we are not reached the intersection)
-    if (!isUAM && trafficVehicleVec[p].v > 3.0f && trafficVehicleVec[p].num_steps % 5 == 0) {
+    if (!isUAM && vehicles.v[p] > 3.0f && vehicles.num_steps[p] % 5 == 0) {
       //at least 10km/h to try to change lane
       //just check every (5 steps) 5 seconds
 
@@ -1906,34 +2045,34 @@ __global__ void kernel_trafficSimulation(
         edgesData[currentEdge_d].numLines > 1 && nextEdge != END_OF_PATH) {
         ////////////////////////////////////////////////////
         // LC 1 update lane changing status
-        if (trafficVehicleVec[p].LC_stateofLaneChanging == 0) {
+        if (vehicles.LC_stateofLaneChanging[p] == 0) {
           // 2.2-exp((x-1)^2)
-          float x = trafficVehicleVec[p].posInLaneM / edgesData[currentEdge_d].length;
+          float x = vehicles.posInLaneM[p] / edgesData[currentEdge_d].length;
 
           if (x > 0.4f) { //just after 40% of the road
             float probabiltyMandatoryState = 2.2 - exp((x - 1) * (x - 1));
 
             //if (((float) qrand() / RAND_MAX) < probabiltyMandatoryState) {
             if ((((int) (x * 100) % 100) / 100.0f) < probabiltyMandatoryState) { // pseudo random number
-              trafficVehicleVec[p].LC_stateofLaneChanging = 1;
+              vehicles.LC_stateofLaneChanging[p] = 1;
             }
           }
 
         }
 
         // LC 2 NOT MANDATORY STATE
-        if (trafficVehicleVec[p].LC_stateofLaneChanging == 0) {
+        if (vehicles.LC_stateofLaneChanging[p] == 0) {
           // discretionary change: v slower than the current road limit and deccelerating and moving
-          if (!isUAM && (trafficVehicleVec[p].v < (edgesData[currentEdge_d].maxSpeedMperSec * 0.7f)) &&
-            (dv_dt < 0) && trafficVehicleVec[p].v > 3.0f) {
+          if (!isUAM && (vehicles.v[p] < (edgesData[currentEdge_d].maxSpeedMperSec * 0.7f)) &&
+            (dv_dt < 0) && vehicles.v[p] > 3.0f) {
 
-            bool leftLane = trafficVehicleVec[p].numOfLaneInEdge >
+            bool leftLane = vehicles.numOfLaneInEdge[p] >
               0; //at least one lane on the left
-            bool rightLane = trafficVehicleVec[p].numOfLaneInEdge <
+            bool rightLane = vehicles.numOfLaneInEdge[p] <
               edgesData[currentEdge_d].numLines - 1; //at least one lane
 
             if (leftLane && rightLane) {
-              if (int(trafficVehicleVec[p].v) % 2 == 0) { // pseudo random
+              if (int(vehicles.v[p]) % 2 == 0) { // pseudo random
                 leftLane = false;
               } else {
                 rightLane = false;
@@ -1941,23 +2080,23 @@ __global__ void kernel_trafficSimulation(
             }
             ushort laneToCheck;
             if (leftLane) {
-              laneToCheck = trafficVehicleVec[p].numOfLaneInEdge - 1;
+              laneToCheck = vehicles.numOfLaneInEdge[p] - 1;
             } else {
-              laneToCheck = trafficVehicleVec[p].numOfLaneInEdge + 1;
+              laneToCheck = vehicles.numOfLaneInEdge[p] + 1;
             }
 
             uchar v_a, v_b;
             float gap_a, gap_b;
 
-            assert(currentEdge_d + trafficVehicleVec[p].numOfLaneInEdge < trafficLights_d_size);
-            uchar trafficLightState = trafficLights[currentEdge_d + trafficVehicleVec[p].numOfLaneInEdge];
+            assert(currentEdge_d + vehicles.numOfLaneInEdge[p] < trafficLights_d_size);
+            uchar trafficLightState = trafficLights[currentEdge_d + vehicles.numOfLaneInEdge[p]];
             calculateGapsLC(mapToReadShift, laneMap, trafficLightState,
               currentEdge_d + laneToCheck, edgesData[currentEdge_d].numLines,
-              trafficVehicleVec[p].posInLaneM,
+              vehicles.posInLaneM[p],
               edgesData[currentEdge_d].length, v_a, v_b, gap_a, gap_b, laneMap_d_size);
 
             if (gap_a == 1000.0f && gap_b == 1000.0f) { //lag and lead car very far
-              trafficVehicleVec[p].numOfLaneInEdge = laneToCheck; // CHANGE LINE
+              vehicles.numOfLaneInEdge[p] = laneToCheck; // CHANGE LINE
 
             } else { // NOT ALONE
               float b1A = 0.05f, b2A = 0.15f;
@@ -1967,8 +2106,8 @@ __global__ void kernel_trafficSimulation(
               bool acceptLC = true;
 
               if (gap_a != 1000.0f) {
-                g_na_D = max(simParameters.s_0, simParameters.s_0 + b1A * trafficVehicleVec[p].v + b2A *
-                  (trafficVehicleVec[p].v - v_a * 3.0f));
+                g_na_D = max(simParameters.s_0, simParameters.s_0 + b1A * vehicles.v[p] + b2A *
+                  (vehicles.v[p] - v_a * 3.0f));
 
                 if (gap_a < g_na_D) { //gap smaller than critical gap
                   acceptLC = false;
@@ -1976,7 +2115,7 @@ __global__ void kernel_trafficSimulation(
               }
 
               if (acceptLC && gap_b != 1000.0f) {
-                g_bn_D = max(simParameters.s_0, simParameters.s_0 + b1B * v_b * 3.0f + b2B * (v_b * 3.0f - trafficVehicleVec[p].v));
+                g_bn_D = max(simParameters.s_0, simParameters.s_0 + b1B * v_b * 3.0f + b2B * (v_b * 3.0f - vehicles.v[p]));
 
                 if (gap_b < g_bn_D) { //gap smaller than critical gap
                   acceptLC = false;
@@ -1984,7 +2123,7 @@ __global__ void kernel_trafficSimulation(
               }
 
               if (acceptLC) {
-                trafficVehicleVec[p].numOfLaneInEdge = laneToCheck; // CHANGE LINE
+                vehicles.numOfLaneInEdge[p] = laneToCheck; // CHANGE LINE
               }
             }
           }
@@ -1993,56 +2132,56 @@ __global__ void kernel_trafficSimulation(
         }// Discretionary
 
         // LC 3 *MANDATORY* STATE
-        if (trafficVehicleVec[p].LC_stateofLaneChanging == 1) {
+        if (vehicles.LC_stateofLaneChanging[p] == 1) {
           // LC 3.1 Calculate the correct lanes
-          if (trafficVehicleVec[p].LC_endOKLanes == 0xFF) {
+          if (vehicles.LC_endOKLanes[p] == 0xFF) {
             calculateLaneCarShouldBe(currentEdge_d, nextEdge_d, intersections,
               edgesData[currentEdge_d].nextIntersMapped,
               edgesData[currentEdge_d].numLines,
-              trafficVehicleVec[p].LC_initOKLanes, trafficVehicleVec[p].LC_endOKLanes);
+              vehicles.LC_initOKLanes[p], vehicles.LC_endOKLanes[p]);
 
-            if (trafficVehicleVec[p].LC_initOKLanes == 0 &&
-              trafficVehicleVec[p].LC_endOKLanes == 0) {
+            if (vehicles.LC_initOKLanes[p] == 0 &&
+              vehicles.LC_endOKLanes[p] == 0) {
             }
           }
 
           bool leftLane = false, rightLane = false;
 
           // LC 3.2 CORRECT LANES--> DICRETIONARY LC WITHIN
-          if (trafficVehicleVec[p].numOfLaneInEdge >= trafficVehicleVec[p].LC_initOKLanes &&
-            trafficVehicleVec[p].numOfLaneInEdge < trafficVehicleVec[p].LC_endOKLanes) {
+          if (vehicles.numOfLaneInEdge[p] >= vehicles.LC_initOKLanes[p] &&
+            vehicles.numOfLaneInEdge[p] < vehicles.LC_endOKLanes[p]) {
             // for discretionary it should be under some circustances
-            if (!isUAM && (trafficVehicleVec[p].v < (edgesData[currentEdge_d].maxSpeedMperSec * 0.7f)) &&
-              (dv_dt < 0) && trafficVehicleVec[p].v > 3.0f) {
+            if (!isUAM && (vehicles.v[p] < (edgesData[currentEdge_d].maxSpeedMperSec * 0.7f)) &&
+              (dv_dt < 0) && vehicles.v[p] > 3.0f) {
               leftLane =
-                (trafficVehicleVec[p].numOfLaneInEdge > 0) && //at least one lane on the left
-                (trafficVehicleVec[p].numOfLaneInEdge - 1 >= trafficVehicleVec[p].LC_initOKLanes)
+                (vehicles.numOfLaneInEdge[p] > 0) && //at least one lane on the left
+                (vehicles.numOfLaneInEdge[p] - 1 >= vehicles.LC_initOKLanes[p])
                 &&
-                (trafficVehicleVec[p].numOfLaneInEdge - 1 < trafficVehicleVec[p].LC_endOKLanes);
+                (vehicles.numOfLaneInEdge[p] - 1 < vehicles.LC_endOKLanes[p]);
               rightLane =
-                (trafficVehicleVec[p].numOfLaneInEdge <
+                (vehicles.numOfLaneInEdge[p] <
                   edgesData[currentEdge_d].numLines - 1) &&
                 //at least one lane
-                (trafficVehicleVec[p].numOfLaneInEdge + 1 >= trafficVehicleVec[p].LC_initOKLanes)
+                (vehicles.numOfLaneInEdge[p] + 1 >= vehicles.LC_initOKLanes[p])
                 &&
-                (trafficVehicleVec[p].numOfLaneInEdge + 1 < trafficVehicleVec[p].LC_endOKLanes);
+                (vehicles.numOfLaneInEdge[p] + 1 < vehicles.LC_endOKLanes[p]);
             }
           } else {
             // LC 3.3 INCORRECT LANES--> MANDATORY LC
-            if (trafficVehicleVec[p].numOfLaneInEdge < trafficVehicleVec[p].LC_initOKLanes) {
+            if (vehicles.numOfLaneInEdge[p] < vehicles.LC_initOKLanes[p]) {
               rightLane = true;
             } else {
               leftLane = true;
             }
 
             if (rightLane &&
-              trafficVehicleVec[p].numOfLaneInEdge + 1 >= edgesData[currentEdge_d].numLines) {
+              vehicles.numOfLaneInEdge[p] + 1 >= edgesData[currentEdge_d].numLines) {
               printf("ERROR: RT laneToCheck>=edgeNumLanes\n");
             }
 
-            if (leftLane && trafficVehicleVec[p].numOfLaneInEdge == 0) {
+            if (leftLane && vehicles.numOfLaneInEdge[p] == 0) {
               printf("ERROR %u: LT laneToCheck>=edgeNumLanes OK %u-%u NE %u\n",
-                p, trafficVehicleVec[p].LC_initOKLanes, trafficVehicleVec[p].LC_endOKLanes,
+                p, vehicles.LC_initOKLanes[p], vehicles.LC_endOKLanes[p],
                 currentEdge_d);
             }
           }
@@ -2051,7 +2190,7 @@ __global__ void kernel_trafficSimulation(
 
             // choose lane (if necessary)
             if (leftLane && rightLane) {
-              if ((int) (trafficVehicleVec[p].posInLaneM) % 2 == 0) { //pseudo random
+              if ((int) (vehicles.posInLaneM[p]) % 2 == 0) { //pseudo random
                 leftLane = false;
               } else {
                 rightLane = false;
@@ -2059,9 +2198,9 @@ __global__ void kernel_trafficSimulation(
             }
             ushort laneToCheck;
             if (leftLane) {
-              laneToCheck = trafficVehicleVec[p].numOfLaneInEdge - 1;
+              laneToCheck = vehicles.numOfLaneInEdge[p] - 1;
             } else {
-              laneToCheck = trafficVehicleVec[p].numOfLaneInEdge + 1;
+              laneToCheck = vehicles.numOfLaneInEdge[p] + 1;
             }
 
             if (laneToCheck >= edgesData[currentEdge_d].numLines) {
@@ -2071,29 +2210,29 @@ __global__ void kernel_trafficSimulation(
 
             uchar v_a, v_b;
             float gap_a, gap_b;
-            assert(currentEdge_d + trafficVehicleVec[p].numOfLaneInEdge < trafficLights_d_size);
-            uchar trafficLightState = trafficLights[currentEdge_d + trafficVehicleVec[p].numOfLaneInEdge];
+            assert(currentEdge_d + vehicles.numOfLaneInEdge[p] < trafficLights_d_size);
+            uchar trafficLightState = trafficLights[currentEdge_d + vehicles.numOfLaneInEdge[p]];
             calculateGapsLC(mapToReadShift, laneMap, trafficLightState,
               currentEdge_d + laneToCheck, edgesData[currentEdge_d].numLines,
-              trafficVehicleVec[p].posInLaneM,
+              vehicles.posInLaneM[p],
               edgesData[currentEdge_d].length, v_a, v_b, gap_a, gap_b, laneMap_d_size);
 
             if (gap_a == 1000.0f && gap_b == 1000.0f) { //lag and lead car very far
-              trafficVehicleVec[p].numOfLaneInEdge = laneToCheck; // CHANGE LINE
+              vehicles.numOfLaneInEdge[p] = laneToCheck; // CHANGE LINE
             } else { // NOT ALONE
               float b1A = 0.05f, b2A = 0.15f;
               float b1B = 0.15f, b2B = 0.40f;
               float gamma = 0.000025;
               // simParameters.s_0-> critical lead gap
-              float distEnd = edgesData[currentEdge_d].length - trafficVehicleVec[p].posInLaneM;
+              float distEnd = edgesData[currentEdge_d].length - vehicles.posInLaneM[p];
               float expTerm = (1 - exp(-gamma * distEnd * distEnd));
 
               float g_na_M, g_bn_M;
               bool acceptLC = true;
 
               if (gap_a != 1000.0f) {
-                g_na_M = max(simParameters.s_0, simParameters.s_0 + (b1A * trafficVehicleVec[p].v + b2A *
-                  (trafficVehicleVec[p].v - v_a * 3.0f)));
+                g_na_M = max(simParameters.s_0, simParameters.s_0 + (b1A * vehicles.v[p] + b2A *
+                  (vehicles.v[p] - v_a * 3.0f)));
 
                 if (gap_a < g_na_M) { //gap smaller than critical gap
                   acceptLC = false;
@@ -2102,7 +2241,7 @@ __global__ void kernel_trafficSimulation(
 
               if (acceptLC && gap_b != 1000.0f) {
                 g_bn_M = max(simParameters.s_0, simParameters.s_0 + (b1B * v_b * 3.0f + b2B * (v_b * 3.0f -
-                  trafficVehicleVec[p].v)));
+                  vehicles.v[p])));
 
                 if (gap_b < g_bn_M) { //gap smaller than critical gap
                   acceptLC = false;
@@ -2110,7 +2249,7 @@ __global__ void kernel_trafficSimulation(
               }
 
               if (acceptLC) {
-                trafficVehicleVec[p].numOfLaneInEdge = laneToCheck; // CHANGE LINE
+                vehicles.numOfLaneInEdge[p] = laneToCheck; // CHANGE LINE
               }
             }
           }
@@ -2118,12 +2257,12 @@ __global__ void kernel_trafficSimulation(
       }//at least two lanes and not stopped by traffic light
     }
 
-    uchar vInMpS = (uchar) (trafficVehicleVec[p].v * 3); //speed in m/s to fit in uchar
-    ushort posInLineCells = (ushort) (trafficVehicleVec[p].posInLaneM);
+    uchar vInMpS = (uchar) (vehicles.v[p] * 3); //speed in m/s to fit in uchar
+    ushort posInLineCells = (ushort) (vehicles.posInLaneM[p]);
     const uint posToSample = mapToWriteShift +
       kMaxMapWidthM * (currentEdge_d + (((int) (posInLineCells / kMaxMapWidthM)) *
       edgesData[currentEdge_d].numLines) +
-      trafficVehicleVec[p].numOfLaneInEdge) +
+      vehicles.numOfLaneInEdge[p]) +
       posInLineCells % kMaxMapWidthM;
     assert(posToSample < laneMap_d_size);
 
@@ -2144,14 +2283,14 @@ __global__ void kernel_trafficSimulation(
         }
       }
       else{ // backtracking
-        // printf("%d: found vehicle on edge %u in target position, keep still [%f]\n",trafficVehicleVec[p].id, currentEdge_d, currentTime);
-        trafficVehicleVec[p].cum_v -= trafficVehicleVec[p].v;
-        if(!isUAM) trafficVehicleVec[p].v -= dv_dt * deltaTime;
-        trafficVehicleVec[p].posInLaneM = posInLaneM_previous;
-        trafficVehicleVec[p].dist_traveled -= edgesData[currentEdge_d].length;
-        trafficVehicleVec[p].path_length_gpu--;
-        trafficVehicleVec[p].LC_stateofLaneChanging = LC_stateofLaneChanging_previous;
-        trafficVehicleVec[p].numOfLaneInEdge = numOfLaneInEdge_previous;
+        // printf("%d: found vehicle on edge %u in target position, keep still [%f]\n",vehicles.id[p], currentEdge_d, currentTime);
+        vehicles.cum_v[p] -= vehicles.v[p];
+        if(!isUAM) vehicles.v[p] -= dv_dt * deltaTime;
+        vehicles.posInLaneM[p] = posInLaneM_previous;
+        vehicles.dist_traveled[p] -= edgesData[currentEdge_d].length;
+        vehicles.path_length_gpu[p]--;
+        vehicles.LC_stateofLaneChanging[p] = LC_stateofLaneChanging_previous;
+        vehicles.numOfLaneInEdge[p] = numOfLaneInEdge_previous;
         return;
       }
 
@@ -2249,7 +2388,7 @@ __global__ void kernel_intersectionOneSimulation(
 // Kernel that executes on the CUDA device
 __global__ void kernel_sampleTraffic(
   int numPeople,
-  LC::B18TrafficVehicle *trafficVehicleVec,
+  LC::VehicleSoA vehicles,
   uint *indexPathVec,
   int indexPathVec_d_size,
   float *accSpeedPerLinePerTimeInterval,
@@ -2264,12 +2403,12 @@ __global__ void kernel_sampleTraffic(
     return;
   }
 
-  if (trafficVehicleVec[p].active == 1 && trafficVehicleVec[p].indexPathCurr != END_OF_PATH) {
-    assert(trafficVehicleVec[p].indexPathCurr < indexPathVec_d_size);
-    int edgeNum = indexPathVec[trafficVehicleVec[p].indexPathCurr];
+  if (vehicles.active[p] == 1 && vehicles.indexPathCurr[p] != END_OF_PATH) {
+    assert(vehicles.indexPathCurr[p] < indexPathVec_d_size);
+    int edgeNum = indexPathVec[vehicles.indexPathCurr[p]];
 
     assert(edgeNum + offset < accSpeedPerLinePerTimeInterval_d_size);
-    accSpeedPerLinePerTimeInterval[edgeNum + offset] += trafficVehicleVec[p].v / 3.0f;
+    accSpeedPerLinePerTimeInterval[edgeNum + offset] += vehicles.v[p] / 3.0f;
 
     assert(edgeNum + offset < numVehPerLinePerTimeInterval_d_size);
     numVehPerLinePerTimeInterval[edgeNum + offset]++;
@@ -2277,10 +2416,10 @@ __global__ void kernel_sampleTraffic(
 }
 __global__ void kernel_resetPeople(
   int numPeople,
-  LC::B18TrafficVehicle *trafficVehicleVec) {
+  LC::VehicleSoA vehicles) {
   int p = blockIdx.x * blockDim.x + threadIdx.x;
   if (p < numPeople) {//CUDA check (inside margins)
-    trafficVehicleVec[p].active = 0;
+    vehicles.active[p] = 0;
   }
 }
 
@@ -2294,10 +2433,14 @@ void b18GetSampleTrafficCUDA(std::vector<float>& accSpeedPerLinePerTimeInterval,
 }
 
 void b18ResetPeopleLanesCUDA(uint numPeople) {
-  kernel_resetPeople << < ceil(numPeople / 1024.0f), 1024 >> > (numPeople, trafficVehicleVec_d);
-  
+  (void)numPeople;
   for(int i = 0; i < ngpus; i++){
     cudaSetDevice(i);
+    const uint n = static_cast<uint>(vehicleStates[i].size);
+    if (n > 0) {
+      kernel_resetPeople << < (n + 1023) / 1024, 1024 >> > (n, vehicleStates[i]);
+      gpuErrchk(cudaPeekAtLastError());
+    }
     gpuErrchk(cudaMemset(&laneMap_d[i][0], -1, halfLaneMap_n[i]*sizeof(unsigned char)));
     gpuErrchk(cudaMemset(&laneMap_d[i][halfLaneMap_n[i]], -1, halfLaneMap_n[i]*sizeof(unsigned char)));
     gpuErrchk(cudaMemset(laneMapDirtyCount_d[i], 0, 2*sizeof(uint)));
@@ -2327,60 +2470,83 @@ struct is_in_indices {
     }
 };
 void copy_task(int i, int j, std::vector<int>& indicesToCopy,int targetLoc){
-  if(indicesToCopy.size()>0){
+  if(indicesToCopy.empty()) return;
   std::sort(indicesToCopy.begin(), indicesToCopy.end());
+  const int count = static_cast<int>(indicesToCopy.size());
+  const size_t bytes = static_cast<size_t>(count) * sizeof(LC::B18TrafficVehicle);
   gpuErrchk(cudaSetDevice(i));
-  thrust::device_vector<int> indicesToCopy_d(indicesToCopy.begin(), indicesToCopy.end());
-  thrust::device_vector<LC::B18TrafficVehicle> output(indicesToCopy_d.size());
-  // thrust::copy_if(thrust::device, vehicles_vec[i]->begin(), vehicles_vec[i]->end(), thrust::counting_iterator<int>(0), output.begin(), is_in_indices(thrust::raw_pointer_cast(indicesToCopy_d.data()), indicesToCopy_d.size()));
-  auto perm_begin = thrust::make_permutation_iterator(vehicles_vec[i]->begin(), indicesToCopy_d.begin());
-  auto perm_end = thrust::make_permutation_iterator(vehicles_vec[i]->begin(), indicesToCopy_d.end());
-  thrust::copy(perm_begin, perm_end, output.begin());
-  
-  gpuErrchk(cudaSetDevice(j));
-  LC::B18TrafficVehicle* target_ptr = thrust::raw_pointer_cast(vehicles_vec[j]->data()) + targetLoc;
-  gpuErrchk(cudaMemcpyPeer(target_ptr, j, thrust::raw_pointer_cast(output.data()), i, output.size() * sizeof(LC::B18TrafficVehicle)));
+  int *indices_d = nullptr;
+  LC::B18TrafficVehicle *output_d = nullptr;
+  gpuErrchk(cudaMalloc(reinterpret_cast<void **>(&indices_d), count * sizeof(int)));
+  gpuErrchk(cudaMalloc(reinterpret_cast<void **>(&output_d), bytes));
+  gpuErrchk(cudaMemcpy(indices_d, indicesToCopy.data(), count * sizeof(int),
+                       cudaMemcpyHostToDevice));
+  gatherSoAVehicles<<<(count + 255) / 256, 256>>>(
+      vehicleStates[i], indices_d, output_d, count);
+  gpuErrchk(cudaPeekAtLastError());
+  gpuErrchk(cudaDeviceSynchronize());
 
-}
+  gpuErrchk(cudaSetDevice(j));
+  LC::B18TrafficVehicle *target_d = nullptr;
+  gpuErrchk(cudaMalloc(reinterpret_cast<void **>(&target_d), bytes));
+  gpuErrchk(cudaMemcpyPeer(target_d, j, output_d, i, bytes));
+  copyAoSVehiclesToSoA<<<(count + 255) / 256, 256>>>(
+      vehicleStates[j], target_d, count, targetLoc);
+  gpuErrchk(cudaPeekAtLastError());
+  gpuErrchk(cudaDeviceSynchronize());
+  gpuErrchk(cudaFree(target_d));
+
+  gpuErrchk(cudaSetDevice(i));
+  gpuErrchk(cudaFree(output_d));
+  gpuErrchk(cudaFree(indices_d));
 }
 void remove_task(int i, std::vector<int>& ToRemove) {
     gpuErrchk(cudaSetDevice(i));
-    if(ToRemove.size()>0){
-        // Assert that ToRemove has no duplicates
-        assert(std::adjacent_find(ToRemove.begin(), ToRemove.end()) == ToRemove.end());
-        std::sort(ToRemove.begin(), ToRemove.end());
-        // Assert that the indices in ToRemove are within bounds
-        assert(ToRemove.back() < vehicles_vec[i]->size());
-        thrust::device_vector<int> ToRemove_d = ToRemove;
-        std::vector<int> indices_from;
-        std::vector<int> indices_to;
-        // delete elements by move the last element to absence
-        int currentIndOfIndices=0;
-        for(int j=vehicles_vec[i]->size()-1;j>=0;j--){
-          if(currentIndOfIndices>=ToRemove.size() ||j<ToRemove[currentIndOfIndices])break;
-          // if j not in indices
-          if(std::find(ToRemove.begin(), ToRemove.end(), j) == ToRemove.end()){
-            indices_to.push_back(ToRemove[currentIndOfIndices]);
-            indices_from.push_back(j);
-              // (*vehicles_vec[i])[ToRemove_d[currentIndOfIndices]]=(*vehicles_vec[i])[j];
-              currentIndOfIndices++;
-          }
-        }
-        if(indices_to.size()>0){
-        thrust::device_vector<int> indices_from_d(indices_from.begin(),indices_from.end());
-        thrust::device_vector<int> indices_to_d(indices_to.begin(),indices_to.end());
-        //get last elements to be removed and their target indices
-        thrust::device_vector<LC::B18TrafficVehicle> toMove(indices_from_d.size());
-        auto perm_begin = thrust::make_permutation_iterator(vehicles_vec[i]->begin(), indices_from_d.begin());
-        auto perm_end = thrust::make_permutation_iterator(vehicles_vec[i]->begin(), indices_from_d.end());
-        thrust::copy(perm_begin, perm_end, toMove.begin());
-        //move
-        thrust::scatter(toMove.begin(), toMove.end(), indices_to_d.begin(), vehicles_vec[i]->begin());
-        }
-        // resize
-        vehicles_vec[i]->resize(vehicles_vec[i]->size() - ToRemove_d.size());
-
+    if (ToRemove.empty()) return;
+    assert(std::adjacent_find(ToRemove.begin(), ToRemove.end()) == ToRemove.end());
+    std::sort(ToRemove.begin(), ToRemove.end());
+    const int oldSize = static_cast<int>(vehicleStates[i].size);
+    assert(ToRemove.back() < oldSize);
+    std::vector<int> indices_from;
+    std::vector<int> indices_to;
+    int currentIndOfIndices = 0;
+    for (int j = oldSize - 1; j >= 0; j--) {
+      if (currentIndOfIndices >= (int)ToRemove.size() ||
+          j < ToRemove[currentIndOfIndices]) {
+        break;
       }
+      if (std::find(ToRemove.begin(), ToRemove.end(), j) == ToRemove.end()) {
+        indices_to.push_back(ToRemove[currentIndOfIndices]);
+        indices_from.push_back(j);
+        currentIndOfIndices++;
+      }
+    }
+    if (!indices_from.empty()) {
+      const int n = static_cast<int>(indices_from.size());
+      int *from_d = nullptr;
+      int *to_d = nullptr;
+      LC::B18TrafficVehicle *stage_d = nullptr;
+      gpuErrchk(cudaMalloc(reinterpret_cast<void **>(&from_d), n * sizeof(int)));
+      gpuErrchk(cudaMalloc(reinterpret_cast<void **>(&to_d), n * sizeof(int)));
+      gpuErrchk(cudaMalloc(reinterpret_cast<void **>(&stage_d),
+                           n * sizeof(LC::B18TrafficVehicle)));
+      gpuErrchk(cudaMemcpy(from_d, indices_from.data(), n * sizeof(int),
+                           cudaMemcpyHostToDevice));
+      gpuErrchk(cudaMemcpy(to_d, indices_to.data(), n * sizeof(int),
+                           cudaMemcpyHostToDevice));
+      gatherSoAVehicles<<<(n + 255) / 256, 256>>>(
+          vehicleStates[i], from_d, stage_d, n);
+      gpuErrchk(cudaPeekAtLastError());
+      scatterSoAVehicles<<<(n + 255) / 256, 256>>>(
+          vehicleStates[i], stage_d, to_d, n);
+      gpuErrchk(cudaPeekAtLastError());
+      gpuErrchk(cudaDeviceSynchronize());
+      gpuErrchk(cudaFree(from_d));
+      gpuErrchk(cudaFree(to_d));
+      gpuErrchk(cudaFree(stage_d));
+    }
+    resizeVehicleSoA(vehicleStates[i],
+                     static_cast<size_t>(oldSize) - ToRemove.size());
 }
 __global__ void updateLaneMap(uchar *laneMap, uint size, uint laneMap_d_size,
     uint *updateLaneIndex, uint *updateLaneValues,
@@ -2446,13 +2612,12 @@ void b18SimulateTrafficCUDA(float currentTime,
   // Phase 3: Traffic simulation kernel on per-GPU streams (all GPUs run concurrently)
   for (int i = 0; i < ngpus; i++) {
     cudaSetDevice(i);
-    int numPeople_gpu = vehicles_vec[i]->size();
+    int numPeople_gpu = static_cast<int>(vehicleStates[i].size);
     if (numPeople_gpu == 0) continue;
-    LC::B18TrafficVehicle *vehicles_ptr = thrust::raw_pointer_cast(vehicles_vec[i]->data());
     kernel_trafficSimulation<<<(numPeople_gpu + threadsPerBlock - 1) / threadsPerBlock,
                                threadsPerBlock, 0, gpuStreams[i]>>>(
         i, numPeople_gpu, currentTime, mapToReadShift_n[i], mapToWriteShift_n[i],
-        vehicles_ptr, indexPathVec_d[i], indexPathVec_d_size,
+        vehicleStates[i], indexPathVec_d[i], indexPathVec_d_size,
         edgesData_d[i], edgesData_d_size[i], laneMap_d[i], laneMap_d_size[i],
         laneIdMapper_d[i], intersections_d[i], trafficLights_d[i],
         trafficLights_d_size[i], deltaTime, simParameters, vertexIdToPar_d[i],
@@ -2485,7 +2650,7 @@ void b18SimulateTrafficCUDA(float currentTime,
 
   for (int i = 0; i < ngpus; i++) {
     cudaSetDevice(i);
-    currentLoc[i] = vehicles_vec[i]->size();
+    currentLoc[i] = static_cast<int>(vehicleStates[i].size);
     gpuErrchk(cudaMemcpy(&copyCursor[i], copyCursor_d[i], sizeof(uint), cudaMemcpyDeviceToHost));
     gpuErrchk(cudaMemcpy(&removeCursor[i], removeCursor_d[i], sizeof(uint), cudaMemcpyDeviceToHost));
     gpuErrchk(cudaMemcpy(&ghostLaneCursor[i], ghostLaneCursor_d[i], sizeof(uint), cudaMemcpyDeviceToHost));
@@ -2568,7 +2733,7 @@ void b18SimulateTrafficCUDA(float currentTime,
     // Resize destination vectors to accommodate incoming vehicles
     for (int i = 0; i < ngpus; i++) {
       cudaSetDevice(i);
-      vehicles_vec[i]->resize(currentLoc[i]);
+      resizeVehicleSoA(vehicleStates[i], currentLoc[i]);
     }
 
     // Perform cross-GPU copies in parallel (one thread per src-dst pair)

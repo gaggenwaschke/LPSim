@@ -133,6 +133,13 @@ Traffic signals only change every 20 simulated seconds. For networks without
 UAM/vertiport edges, LPSim skips the intersection-update kernel between signal
 events.
 
+Per-GPU vehicle state is stored as a structure of arrays (`VehicleSoA`): each
+hot simulation field occupies its own contiguous device array, while
+`B18TrafficVehicle` remains the host/migration record layout. This avoids
+loading the full vehicle struct for every lane, speed, and position access. In
+a 500,000-vehicle SF Bay Area run (08:00–15:00, live segmentation enabled), the
+microsimulation phase dropped from about 103 s to about 43 s on an RTX 2070.
+
 ## Generate a Custom OpenStreetMap Network
 
 With Python 3.10 or newer, install the optional network-generation dependencies,
