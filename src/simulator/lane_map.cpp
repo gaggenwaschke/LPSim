@@ -244,7 +244,7 @@ void B18TrafficLaneMap::createLaneMapSP_n(int ngpus, const std::vector<int>verte
   RoadGraph::in_roadGraphEdgeIter_BI Iei, Iei_end;
   RoadGraph::out_roadGraphEdgeIter_BI Oei, Oei_end;
   //intersections.resize(boost::num_vertices(inRoadGraph.myRoadGraph_BI));//as many as vertices
-  intersections.resize(graph_->vertex_edges_.size());//as many as vertices
+  intersections.resize(graph_->nodeIndex_to_osmid_.size());//as many as vertices
   //std::cout << "intersections size = " << intersections.size() << "\n";
   trafficLights.assign(tNumMapWidth, 0);
   //trafficLights.resize(tNumMapWidth); // we could use tNumLanes but then the edge number would not match and we would need to add logic.
@@ -599,7 +599,7 @@ void B18TrafficLaneMap::createLaneMapSP(const std::shared_ptr<abm::Graph>& graph
   RoadGraph::in_roadGraphEdgeIter_BI Iei, Iei_end;
   RoadGraph::out_roadGraphEdgeIter_BI Oei, Oei_end;
   //intersections.resize(boost::num_vertices(inRoadGraph.myRoadGraph_BI));//as many as vertices
-  intersections.resize(graph_->vertex_edges_.size());//as many as vertices
+  intersections.resize(graph_->nodeIndex_to_osmid_.size());//as many as vertices
   //std::cout << "intersections size = " << intersections.size() << "\n";
   trafficLights.assign(tNumMapWidth, 0);
   //trafficLights.resize(tNumMapWidth); // we could use tNumLanes but then the edge number would not match and we would need to add logic.

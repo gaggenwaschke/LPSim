@@ -151,12 +151,15 @@ void B18CommandLineVersion::runB18Simulation() {
   std::ifstream infile(partitionFileName);
   if (!infile) {
         std::cerr << "Cannot open partitions file:" << partitionFileName<<" Use default eqaul division"<< std::endl;
-        partitions.resize(street_graph->vertex_edges_.size());
+        // Directed graphs may not have outgoing edges for every vertex, so
+        // vertex_edges_.size() can be smaller than the vertex-index domain.
+        const size_t vertexCount = street_graph->nodeIndex_to_osmid_.size();
+        partitions.resize(vertexCount);
         // default: eqaul division
         for (int i = 0; i < ngpus; ++i) {
-        int partitionSize = street_graph->vertex_edges_.size() / ngpus;
-        int startIndex = i * partitionSize;
-        int endIndex = (i == ngpus - 1) ? street_graph->vertex_edges_.size() : (i + 1) * partitionSize;
+        size_t partitionSize = vertexCount / ngpus;
+        size_t startIndex = i * partitionSize;
+        size_t endIndex = (i == ngpus - 1) ? vertexCount : (i + 1) * partitionSize;
         std::fill(partitions.begin() + startIndex, partitions.begin() + endIndex, i);
         }
   }
