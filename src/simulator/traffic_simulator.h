@@ -74,7 +74,7 @@ class B18TrafficSimulator {
       int numOfPasses, float startTimeH, float endTimeH,
       const std::shared_ptr<abm::Graph>& graph_,
       const std::vector<std::array<abm::graph::vertex_t, 2>>& all_od_pairs,
-      const std::vector<float>& dep_times);
+      const std::vector<float>& dep_times, int rerouteIncrementMins = 0);
   void simulateInCPU_Onepass(float startTimeH, float endTimeH,
                              bool useJohnsonRouting);
   void simulateInCPU(float startTimeH, float endTimeH);
@@ -119,6 +119,13 @@ class B18TrafficSimulator {
   std::vector<uint> indexPathVec;
   
   std::vector<uint> indexPathVecOrder;
+
+  std::shared_ptr<abm::Graph> cpuDynamicGraph;
+  const std::vector<std::array<abm::graph::vertex_t, 2>>* cpuDynamicOdPairs = nullptr;
+  const std::vector<float>* cpuDynamicDepTimes = nullptr;
+  int cpuRerouteIncrementMins = 0;
+  std::vector<personPath> cpuDynamicPaths;
+  std::vector<uint> cpuDynamicCudaFormat;
 
 #ifdef B18_RUN_WITH_GUI
   void createRandomPeople(float startTime, float endTime, int numberPeople,

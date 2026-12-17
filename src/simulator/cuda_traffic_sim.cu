@@ -863,13 +863,39 @@ void b18updateStructuresCUDA_n(const std::vector<int>& vertexIdToPar,std::vector
   cudaStream_t *streams = new cudaStream_t[ngpus];
   size_t sizeIn = indexPathVec.size() * sizeof(uint);
   std::vector<std::vector<LC::B18TrafficVehicle>> partitioned(ngpus);
-  for (const personPath & aPersonPath: allPathsInVertexes){
-    const LC::B18TrafficVehicle &vehicle =
-        trafficVehicleVec[aPersonPath.person_id];
-    int initPar = vertexIdToPar[vehicle.init_intersection];
+  std::vector<const personPath*> pathByPerson(trafficVehicleVec.size(), nullptr);
+  for (const personPath & aPersonPath: allPathsInVertexes) {
+    if (aPersonPath.person_id < pathByPerson.size()) {
+      pathByPerson[aPersonPath.person_id] = &aPersonPath;
+    }
+  }
+  for (size_t person_id = 0; person_id < trafficVehicleVec.size(); ++person_id) {
+    const LC::B18TrafficVehicle &vehicle = trafficVehicleVec[person_id];
+    const personPath* path = pathByPerson[person_id];
+    int partitionVertex = static_cast<int>(vehicle.init_intersection);
+    int nextVertex = -1;
+    if (path != nullptr && !path->pathInVertexes.empty()) {
+      size_t edgeOffset = 0;
+      if (vehicle.active == 1 &&
+          vehicle.indexPathInit != INIT_EDGE_INDEX_NOT_SET &&
+          vehicle.indexPathCurr >= vehicle.indexPathInit) {
+        edgeOffset = vehicle.indexPathCurr - vehicle.indexPathInit;
+      }
+      if (edgeOffset + 1 < path->pathInVertexes.size()) {
+        partitionVertex = static_cast<int>(path->pathInVertexes[edgeOffset]);
+        nextVertex = static_cast<int>(path->pathInVertexes[edgeOffset + 1]);
+      } else {
+        partitionVertex = static_cast<int>(path->pathInVertexes.front());
+      }
+    }
+    if (partitionVertex < 0 ||
+        static_cast<size_t>(partitionVertex) >= vertexIdToPar.size()) {
+      partitionVertex = static_cast<int>(vehicle.init_intersection);
+    }
+    const int initPar = vertexIdToPar[partitionVertex];
     partitioned[initPar].push_back(vehicle);
-    if (aPersonPath.pathInVertexes.size() > 1) {
-      int secondPar = vertexIdToPar[aPersonPath.pathInVertexes[1]];
+    if (nextVertex >= 0 && static_cast<size_t>(nextVertex) < vertexIdToPar.size()) {
+      const int secondPar = vertexIdToPar[nextVertex];
       if (initPar != secondPar) {
         partitioned[secondPar].push_back(vehicle);
       }
@@ -976,6 +1002,21 @@ void b18FinishCUDA(void) {
   delete[] gpuStreams;
   gpuStreams = nullptr;
 }
+void b18GetEdgeDataCUDA(std::vector<std::vector<LC::B18EdgeData>>& edgesDataByGpu) {
+  edgesDataByGpu.resize(ngpus);
+  for (int i = 0; i < ngpus; ++i) {
+    cudaSetDevice(i);
+    gpuErrchk(cudaStreamSynchronize(gpuStreams[i]));
+    edgesDataByGpu[i].resize(edgesData_d_size[i]);
+    if (edgesData_d_size[i] > 0) {
+      const size_t bytes = static_cast<size_t>(edgesData_d_size[i]) *
+                           sizeof(LC::B18EdgeData);
+      gpuErrchk(cudaMemcpy(edgesDataByGpu[i].data(), edgesData_d[i], bytes,
+                           cudaMemcpyDeviceToHost));
+    }
+  }
+}
+
 void b18GetDataCUDA(std::vector<LC::B18TrafficVehicle>& trafficVehicleVec, std::vector<LC::B18EdgeData> &edgesData) {
   for (int i = 0; i < ngpus; i++) {
     cudaSetDevice(i);
@@ -1650,6 +1691,7 @@ __global__ void kernel_trafficSimulation(
     vehicles.path_length_gpu[p] = 0;
 
     vehicles.prevEdge[p] = firstEdge;
+    vehicles.start_time_on_prev_edge[p] = currentTime;
     return;
   }
   // if(vehicles.id[p]==0){

@@ -47,6 +47,7 @@ extern void b18updateStructuresCUDA_n(const std::vector<int>& vertexIdToPar,std:
                                     std::vector<LC::B18EdgeData> edgesData[],
                                     std::vector<personPath> allPathsInVertexes);
 extern void b18GetDataCUDA(std::vector<LC::B18TrafficVehicle> &trafficVehicleVec, std::vector<LC::B18EdgeData> &edgesData);
+extern void b18GetEdgeDataCUDA(std::vector<std::vector<LC::B18EdgeData>> &edgesDataByGpu);
 extern void b18GetLiveVizDataCUDA(std::vector<LC::LiveVizVehicle> &vehicles);
 extern void b18GetSampleTrafficCUDA(std::vector<float>& accSpeedPerLinePerTimeInterval, 
                                 std::vector<float>& numVehPerLinePerTimeInterval);

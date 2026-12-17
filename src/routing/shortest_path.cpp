@@ -411,26 +411,124 @@ std::vector<personPath> B18TrafficSP::RoutingWrapper (
 }
 
 
+size_t B18TrafficSP::rerouteActivePaths (
+  const std::shared_ptr<abm::Graph>& street_graph,
+  std::vector<personPath>& pathsInVertexes,
+  const std::vector<B18TrafficVehicle>& vehicles,
+  const int reroute_batch_number) {
+  if (street_graph == nullptr || pathsInVertexes.empty()) return 0;
+
+  std::unordered_map<uint, size_t> pathIndexByPerson;
+  pathIndexByPerson.reserve(pathsInVertexes.size());
+  for (size_t i = 0; i < pathsInVertexes.size(); ++i) {
+    pathIndexByPerson[pathsInVertexes[i].person_id] = i;
+  }
+
+  struct ActiveRerouteRequest {
+    size_t path_index;
+    size_t current_edge_offset;
+    abm::graph::vertex_t source;
+    abm::graph::vertex_t target;
+  };
+  std::vector<abm::graph::vertex_t> sources;
+  std::vector<abm::graph::vertex_t> targets;
+  std::vector<ActiveRerouteRequest> requests;
+  const size_t vertex_count = street_graph->vertices_data_.size();
+  for (size_t person_id = 0; person_id < vehicles.size(); ++person_id) {
+    const B18TrafficVehicle& vehicle = vehicles[person_id];
+    if (vehicle.active != 1 ||
+        vehicle.indexPathInit == INIT_EDGE_INDEX_NOT_SET ||
+        vehicle.indexPathCurr < vehicle.indexPathInit) {
+      continue;
+    }
+    auto found = pathIndexByPerson.find(static_cast<uint>(person_id));
+    if (found == pathIndexByPerson.end()) continue;
+    const size_t path_index = found->second;
+    const auto& path = pathsInVertexes[path_index].pathInVertexes;
+    const size_t current_edge_offset =
+        static_cast<size_t>(vehicle.indexPathCurr - vehicle.indexPathInit);
+    if (current_edge_offset + 1 >= path.size()) continue;
+    const abm::graph::vertex_t source = path[current_edge_offset + 1];
+    const abm::graph::vertex_t target = vehicle.end_intersection;
+    if (source == target || source >= vertex_count || target >= vertex_count) continue;
+    sources.push_back(source);
+    targets.push_back(target);
+    requests.push_back({path_index, current_edge_offset, source, target});
+  }
+  if (requests.empty()) {
+    std::cout << "No active vehicles to reroute in batch " << reroute_batch_number
+              << std::endl;
+    return 0;
+  }
+
+  std::vector<std::vector<int>> edges_routing;
+  std::vector<std::vector<double>> edge_weights_routing;
+  B18TrafficSP::edgePreprocessingForRouting(edges_routing, edge_weights_routing, street_graph);
+  Benchmarker routingCH("Routing_CH_active_reroute_" + std::to_string(reroute_batch_number), true);
+  routingCH.startMeasuring();
+  std::unique_ptr<MTC::accessibility::Accessibility> graph_ch(
+      new MTC::accessibility::Accessibility(static_cast<int>(vertex_count),
+                                           edges_routing, edge_weights_routing, false));
+  std::vector<int> sources_int(sources.begin(), sources.end());
+  std::vector<int> targets_int(targets.begin(), targets.end());
+  std::vector<std::vector<abm::graph::edge_id_t>> routes =
+      graph_ch->Routes(sources_int, targets_int, 0);
+  routingCH.stopAndEndBenchmark();
+
+  size_t changed = 0;
+  const size_t route_count = std::min(routes.size(), requests.size());
+  for (size_t i = 0; i < route_count; ++i) {
+    const auto& route = routes[i];
+    const auto& request = requests[i];
+    if (route.size() < 2 || route.front() != request.source ||
+        route.back() != request.target) {
+      continue;
+    }
+    auto& path = pathsInVertexes[request.path_index].pathInVertexes;
+    std::vector<int> updated;
+    updated.reserve(request.current_edge_offset + 2 + route.size() - 1);
+    updated.insert(updated.end(), path.begin(),
+                   path.begin() + static_cast<std::ptrdiff_t>(request.current_edge_offset + 2));
+    updated.insert(updated.end(), route.begin() + 1, route.end());
+    if (updated != path) {
+      path = std::move(updated);
+      ++changed;
+    }
+  }
+  std::cout << "Rerouted " << changed << "/" << requests.size()
+            << " active vehicles in batch " << reroute_batch_number << std::endl;
+  return changed;
+}
+
 std::vector<uint> B18TrafficSP::convertPathsToCUDAFormat (
   const std::vector<personPath>& pathsInVertexes,
   const std::vector<uint> &edgeIdToLaneMapNum,
   const std::shared_ptr<abm::Graph>& graph_,
-  std::vector<B18TrafficVehicle>& B18TrafficVehicle) {
+  std::vector<B18TrafficVehicle>& trafficVehicles,
+  bool allowRepath) {
   std::vector<uint> allPathsInEdgesCUDAFormat;
 
   for (const personPath & aPersonPath: pathsInVertexes) {
-    assert(aPersonPath.person_id < B18TrafficVehicle.size());
+    assert(aPersonPath.person_id < trafficVehicles.size());
     int personPathLength = 0;
+    B18TrafficVehicle& vehicle = trafficVehicles[aPersonPath.person_id];
+    const uint previousInit = vehicle.indexPathInit;
+    const uint previousCurr = vehicle.indexPathCurr;
+    const bool hadInit = previousInit != INIT_EDGE_INDEX_NOT_SET;
+    const uint previousEdgeOffset =
+        (hadInit && previousCurr >= previousInit) ? previousCurr - previousInit : 0;
 
     // assign current indexPathInit and assert there are no reassignments
-    if (B18TrafficVehicle[aPersonPath.person_id].indexPathInit != INIT_EDGE_INDEX_NOT_SET &&
-          B18TrafficVehicle[aPersonPath.person_id].indexPathInit != allPathsInEdgesCUDAFormat.size()) {
+    if (!allowRepath && hadInit && previousInit != allPathsInEdgesCUDAFormat.size()) {
       std::string errorMessage = "Error! person_id " + std::to_string(aPersonPath.person_id)
-      + " has indexPathInit " + std::to_string(B18TrafficVehicle[aPersonPath.person_id].indexPathInit)
+      + " has indexPathInit " + std::to_string(previousInit)
       + " while we're trying to set it as " + std::to_string(allPathsInEdgesCUDAFormat.size());
       throw std::runtime_error(errorMessage);
     }
-    B18TrafficVehicle[aPersonPath.person_id].indexPathInit = allPathsInEdgesCUDAFormat.size();
+    vehicle.indexPathInit = static_cast<uint>(allPathsInEdgesCUDAFormat.size());
+    if (allowRepath && hadInit && vehicle.active == 1) {
+      vehicle.indexPathCurr = vehicle.indexPathInit + previousEdgeOffset;
+    }
 
     // convert the path from vertexes to edges in CUDA format (laneMapNum)
     for (int j=0; j < aPersonPath.pathInVertexes.size()-1; j++) {
@@ -442,13 +540,13 @@ std::vector<uint> B18TrafficSP::convertPathsToCUDAFormat (
       personPathLength++;
     }
     allPathsInEdgesCUDAFormat.emplace_back(END_OF_PATH);
-    B18TrafficVehicle[aPersonPath.person_id].path_length_cpu = aPersonPath.pathInVertexes.size() - 1; // not including END_OF_PATH
+    vehicle.path_length_cpu = aPersonPath.pathInVertexes.size() - 1; // not including END_OF_PATH
 
     assert(aPersonPath.pathInVertexes.size() > 1 ||
-      allPathsInEdgesCUDAFormat[B18TrafficVehicle[aPersonPath.person_id].indexPathInit] == END_OF_PATH);
+      allPathsInEdgesCUDAFormat[vehicle.indexPathInit] == END_OF_PATH);
     assert(aPersonPath.pathInVertexes.size() > 1 ||
-      B18TrafficVehicle[aPersonPath.person_id].path_length_cpu == 0);
-    assert(B18TrafficVehicle[aPersonPath.person_id].indexPathInit != INIT_EDGE_INDEX_NOT_SET);
+      vehicle.path_length_cpu == 0);
+    assert(vehicle.indexPathInit != INIT_EDGE_INDEX_NOT_SET);
   }
 
   std::cout << "Converted to CUDA format" << std::endl;

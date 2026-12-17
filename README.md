@@ -136,6 +136,12 @@ force a recompute. When running in Docker, mount the network directory if you
 want the cache to persist between containers; if the directory is read-only the
 cache is simply skipped.
 
+`REROUTE_INCREMENT` sets the congestion-update interval in minutes (default
+`5`, i.e. 300 simulated seconds; set `0` for static free-flow routing). When
+enabled, observed edge travel speeds update routing impedances at each batch
+boundary and active vehicles are rerouted from their current edge to their
+destination. Dynamic multi-batch runs are not route-cached.
+
 Traffic signals only change every 20 simulated seconds. For networks without
 UAM/vertiport edges, LPSim skips the intersection-update kernel between signal
 events.

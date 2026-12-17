@@ -83,11 +83,18 @@ class B18TrafficSP {
     std::vector<float>& filtered_dep_times_,
     std::vector<uint>& pathsOrder);
 
+  static size_t rerouteActivePaths (
+    const std::shared_ptr<abm::Graph>& street_graph,
+    std::vector<personPath>& pathsInVertexes,
+    const std::vector<B18TrafficVehicle>& B18TrafficVehicle,
+    const int reroute_batch_number);
+
   static std::vector<uint> convertPathsToCUDAFormat (
     const std::vector<personPath>& pathsInVertexes,
     const std::vector<uint> &edgeIdToLaneMapNum,
     const std::shared_ptr<abm::Graph>& graph_,
-    std::vector<B18TrafficVehicle>& B18TrafficVehicle);
+    std::vector<B18TrafficVehicle>& trafficVehicles,
+    bool allowRepath = false);
 
   explicit B18TrafficSP(const std::shared_ptr<abm::Graph>& graph) : graph_{graph} {};
  private:

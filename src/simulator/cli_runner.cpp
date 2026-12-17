@@ -54,7 +54,7 @@ void B18CommandLineVersion::runB18Simulation() {
   const float startSimulationH = settings.value("START_HR", 5).toFloat();
   const float endSimulationH = settings.value("END_HR", 12).toFloat();
   const bool showBenchmarks = settings.value("SHOW_BENCHMARKS", false).toBool();
-  int rerouteIncrementMins = settings.value("REROUTE_INCREMENT", 30).toInt(); //in minutes
+  int rerouteIncrementMins = settings.value("REROUTE_INCREMENT", 5).toInt(); //in minutes
   std::string odDemandPath = settings.value("OD_DEMAND_FILENAME", "od_demand_5to12.csv").toString().toStdString();
   std::string partitionsPath = settings.value("PARTITION_FILENAME", "partitions.txt").toString().toStdString();
   const bool runUnitTests = settings.value("RUN_UNIT_TESTS", false).toBool();
@@ -195,7 +195,7 @@ void B18CommandLineVersion::runB18Simulation() {
     if (useSP) {
       b18TrafficSimulator.simulateInCPU_MultiPassSP(
           numOfPasses, startSimulationH, endSimulationH, street_graph,
-          all_od_pairs_, dep_times);
+          all_od_pairs_, dep_times, rerouteIncrementMins);
     } else {
       b18TrafficSimulator.simulateInCPU_MultiPass(
           numOfPasses, startSimulationH, endSimulationH, useJohnsonRouting);

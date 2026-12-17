@@ -265,43 +265,44 @@ void B18TrafficSimulator::printProgressBar(const float progress) const {
     std::cout.flush();
   }
 }
-//TODO: updateEdgeImpedances_n
 void B18TrafficSimulator::updateEdgeImpedances(
   const std::shared_ptr<abm::Graph>& graph_,
   const int increment_index) {
-
-  int index = 0;
-  int avg_edge_vel_size = graph_->edges_.size();
-  std::vector<float> avg_edge_vel(avg_edge_vel_size);
+  (void)increment_index;
+  size_t updated = 0;
+  size_t congested = 0;
   for (auto const& x : graph_->edges_) {
-    int ind = edgeDescToLaneMapNumSP[x.second];
-    float new_impedance;
-    if (edgesData.at(ind).curr_cum_vel != 0) {
-      avg_edge_vel[index] = edgesData.at(ind).curr_cum_vel / edgesData.at(ind).curr_iter_num_cars;// * 2.23694;
-      new_impedance = edgesData.at(ind).length / avg_edge_vel[index];
-      auto cum_vel = edgesData.at(ind).curr_cum_vel;
-      auto num_cars = edgesData.at(ind).curr_iter_num_cars;
-      auto avg_edge_vel_index = avg_edge_vel[index];
-    } else {
-      abm::EdgeProperties anEdgeProperties = x.second->second;
-      new_impedance = edgesData.at(ind).length / anEdgeProperties.max_speed_limit_mps; // no one transited - default impedance
+    auto mapping = edgeDescToLaneMapNumSP.find(x.second);
+    if (mapping == edgeDescToLaneMapNumSP.end()) continue;
+    const uint ind = mapping->second;
+    if (ind >= edgesData.size()) continue;
+    const abm::EdgeProperties& edge_properties = x.second->second;
+    const B18EdgeData& edge_data = edgesData[ind];
+    const float length = edge_properties.length;
+    const float max_speed = edge_properties.max_speed_limit_mps > 0.0f
+                                ? edge_properties.max_speed_limit_mps
+                                : edge_data.maxSpeedMperSec;
+    if (length <= 0.0f || max_speed <= 0.0f) continue;
+    const float free_flow_impedance = length / max_speed;
+    float new_impedance = free_flow_impedance;
+    if (std::isfinite(edge_data.curr_cum_vel) &&
+        std::isfinite(edge_data.curr_iter_num_cars) &&
+        edge_data.curr_iter_num_cars > 0.0f && edge_data.curr_cum_vel > 0.0f) {
+      const float avg_speed = edge_data.curr_cum_vel / edge_data.curr_iter_num_cars;
+      if (std::isfinite(avg_speed) && avg_speed > 0.0f) {
+        const float effective_speed = std::min(max_speed, std::max(0.5f, avg_speed));
+        new_impedance = std::max(free_flow_impedance, length / effective_speed);
+        if (new_impedance > free_flow_impedance * 1.01f) ++congested;
+      }
     }
     auto vertex_from = std::get<0>(std::get<0>(x));
     auto vertex_to = std::get<1>(std::get<0>(x));
     assert(new_impedance > 0);
     graph_->update_edge(vertex_from, vertex_to, new_impedance);
-
-    index++;
+    ++updated;
   }
-
-  //save avg_edge_vel vector to file
-  Benchmarker allEdgesVelBenchmark("all_edges_vel_" + std::to_string(increment_index), true);
-  allEdgesVelBenchmark.startMeasuring();
-  std::string name = "./all_edges_vel_" + std::to_string(increment_index) + ".txt";
-  std::ofstream output_file(name);
-  std::ostream_iterator<float> output_iterator(output_file, "\n");
-  std::copy(avg_edge_vel.begin(), avg_edge_vel.end(), output_iterator);
-  allEdgesVelBenchmark.stopAndEndBenchmark();
+  std::cout << "Updated impedances for " << updated << " edges (" << congested
+            << " congested) at interval " << increment_index << std::endl;
 }
 std::string personPathToString(const personPath& path) {
     std::stringstream ss;
@@ -563,6 +564,10 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
     }
     while (currentTime < endTimeSecs) {
       updateEdgeImpedances(graph_, increment_index);
+      if (increment_index > 0 && useSP) {
+        B18TrafficSP::rerouteActivePaths(graph_, allPathsInVertexes,
+                                         trafficVehicleVec, increment_index);
+      }
       
       float currentBatchStartTimeSecs = startTimeSecs + increment_index * rerouteIncrementMins * 60;
       float currentBatchEndTimeSecs = std::min(
@@ -599,7 +604,7 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
       allPathsInVertexes.insert(std::end(allPathsInVertexes), std::begin(currentBatchPathsInVertexes), std::end(currentBatchPathsInVertexes));
 
       allPathsInEdgesCUDAFormat = B18TrafficSP::convertPathsToCUDAFormat(
-          allPathsInVertexes, edgeIdToLaneMapNum, graph_, trafficVehicleVec);
+          allPathsInVertexes, edgeIdToLaneMapNum, graph_, trafficVehicleVec, true);
 //    std::cout << "For person 61507, indexPathInit is " << trafficVehicleVec[61507].indexPathInit<<" allPathsInEdgesCUDAFormat[]="<<allPathsInEdgesCUDAFormat[trafficVehicleVec[61507].indexPathInit]<<std::endl;
 //    QFile indexPathInitFile("indexPathInit01.csv");
 //    if (indexPathInitFile.open(QIODevice::ReadWrite | QIODevice::Truncate)) {
@@ -677,6 +682,30 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
       }
       // if(currentTime>18030)break;
       b18GetDataCUDA(trafficVehicleVec, edgesData);
+      std::vector<std::vector<B18EdgeData>> downloadedEdges;
+      b18GetEdgeDataCUDA(downloadedEdges);
+      for (auto& edge : edgesData) {
+        edge.curr_cum_vel = 0.0f;
+        edge.curr_iter_num_cars = 0.0f;
+      }
+      for (int gpu = 0; gpu < ngpus; ++gpu) {
+        for (const auto& lane_mapping : laneIdToLaneIdInGpu[gpu]) {
+          const uint global_lane = lane_mapping.first;
+          const uint local_lane = lane_mapping.second;
+          if (global_lane >= edgesData.size() ||
+              local_lane >= downloadedEdges[gpu].size()) {
+            continue;
+          }
+          edgesData[global_lane].curr_cum_vel +=
+              downloadedEdges[gpu][local_lane].curr_cum_vel;
+          edgesData[global_lane].curr_iter_num_cars +=
+              downloadedEdges[gpu][local_lane].curr_iter_num_cars;
+        }
+        for (auto& edge : edgesData_n[gpu]) {
+          edge.curr_cum_vel = 0.0f;
+          edge.curr_iter_num_cars = 0.0f;
+        }
+      }
       b18GetSampleTrafficCUDA(accSpeedPerLinePerTimeInterval,
                             numVehPerLinePerTimeInterval);
       /*
@@ -1204,6 +1233,9 @@ void simulateOnePersonCPU(
       trafficVehicleVec[p].dist_traveled = 0.0f;
       trafficVehicleVec[p].cum_v = 0.0f;
       trafficVehicleVec[p].last_time_simulated = currentTime;
+      trafficVehicleVec[p].currentEdge = firstEdge;
+      trafficVehicleVec[p].prevEdge = firstEdge;
+      trafficVehicleVec[p].start_time_on_prev_edge = currentTime;
       trafficVehicleVec[p].path_length_gpu = 0;
       //trafficVehicleVec[p].nextPathEdge++;//incremet so it continues in next edge
       // set up next edge info
@@ -1808,6 +1840,13 @@ void simulateOnePersonCPU(
   /*ushort curr_intersection=trafficVehicleVec[p].edgeNextInters;
   ushort end_intersection=trafficVehicleVec[p].end_intersection;
   //2.1 check if end*/
+  const float edge_elapsed_s =
+      currentTime - trafficVehicleVec[p].start_time_on_prev_edge;
+  if (edge_elapsed_s > 5.0f && edgesData[currentEdge].length > 0.0f) {
+    edgesData[currentEdge].curr_iter_num_cars += 1.0f;
+    edgesData[currentEdge].curr_cum_vel +=
+        edgesData[currentEdge].length / edge_elapsed_s;
+  }
   trafficVehicleVec[p].dist_traveled += edgesData[currentEdge].length;
   trafficVehicleVec[p].path_length_gpu++;
 
@@ -1830,6 +1869,9 @@ void simulateOnePersonCPU(
   }*/
   //trafficVehicleVec[p].curEdgeLane=trafficVehicleVec[p].nextEdge;
   trafficVehicleVec[p].indexPathCurr++;
+  trafficVehicleVec[p].currentEdge = nextEdge;
+  trafficVehicleVec[p].prevEdge = currentEdge;
+  trafficVehicleVec[p].start_time_on_prev_edge = currentTime;
   trafficVehicleVec[p].maxSpeedMperSec =
     trafficVehicleVec[p].nextEdgemaxSpeedMperSec;
   trafficVehicleVec[p].edgeNumLanes = trafficVehicleVec[p].nextEdgeNumLanes;
@@ -2117,14 +2159,44 @@ void B18TrafficSimulator::simulateInCPU_MultiPassSP(
     int numOfPasses, float startTimeH, float endTimeH,
     const std::shared_ptr<abm::Graph>& graph_,
     const std::vector<std::array<abm::graph::vertex_t, 2>>& all_od_pairs,
-    const std::vector<float>& dep_times) {
+    const std::vector<float>& dep_times, int rerouteIncrementMins) {
   createLaneMapSP(graph_);
+  const float totalWindowSecs = (endTimeH - startTimeH) * 3600.0f;
+  const bool useDynamicBatches =
+      rerouteIncrementMins > 0 &&
+      rerouteIncrementMins * 60.0f < totalWindowSecs - 1e-3f;
 
   for (int nP = 0; nP < numOfPasses; nP++) {
     printf("\nNumber of pass %d of %d\n", nP, numOfPasses);
     resetPeopleJobANDintersections();
     for (auto& vehicle : trafficVehicleVec) {
       vehicle.indexPathInit = INIT_EDGE_INDEX_NOT_SET;
+    }
+    for (auto& edge : edgesData) {
+      edge.curr_cum_vel = 0.0f;
+      edge.curr_iter_num_cars = 0.0f;
+    }
+
+    if (useDynamicBatches) {
+      cpuDynamicGraph = graph_;
+      cpuDynamicOdPairs = &all_od_pairs;
+      cpuDynamicDepTimes = &dep_times;
+      cpuRerouteIncrementMins = rerouteIncrementMins;
+      cpuDynamicPaths.clear();
+      cpuDynamicCudaFormat.clear();
+      printf("***Start dynamic CPU simulation (reroute every %d min) \n",
+             rerouteIncrementMins);
+      simulateInCPU(startTimeH, endTimeH);
+      printf("***End simulateInCPU \n");
+      savePeopleAndRoutesSP(cpuDynamicPaths, cpuDynamicCudaFormat,
+                            edgeIdToLaneMapNum, nP, graph_,
+                            static_cast<int>(startTimeH),
+                            static_cast<int>(endTimeH), edgesData);
+      cpuDynamicGraph.reset();
+      cpuDynamicOdPairs = nullptr;
+      cpuDynamicDepTimes = nullptr;
+      cpuRerouteIncrementMins = 0;
+      continue;
     }
 
     std::vector<personPath> pathsInVertexes = B18TrafficSP::RoutingWrapper(
@@ -2200,6 +2272,51 @@ void B18TrafficSimulator::simulateInCPU(float startTimeH, float endTimeH) {
     currentTime = startTime;
   }
 
+  const bool dynamicMode =
+      cpuDynamicGraph != nullptr && cpuDynamicOdPairs != nullptr &&
+      cpuDynamicDepTimes != nullptr && cpuRerouteIncrementMins > 0;
+  const float dynamicBatchSecs = cpuRerouteIncrementMins * 60.0f;
+  int dynamicBatchIndex = 0;
+  float dynamicBatchStart = startTime;
+  float dynamicBatchEnd = std::min(endTime, startTime + dynamicBatchSecs);
+  auto prepareDynamicBatch = [&](int batchIndex) {
+    if (batchIndex == 0) {
+      updateEdgeImpedances(cpuDynamicGraph, 0);
+      for (auto& edge : edgesData) {
+        edge.curr_cum_vel = 0.0f;
+        edge.curr_iter_num_cars = 0.0f;
+      }
+      cpuDynamicPaths = B18TrafficSP::RoutingWrapper(
+          *cpuDynamicOdPairs, cpuDynamicGraph, *cpuDynamicDepTimes,
+          dynamicBatchStart, dynamicBatchEnd, 0, trafficVehicleVec);
+    } else {
+      updateEdgeImpedances(cpuDynamicGraph, batchIndex);
+      for (auto& edge : edgesData) {
+        edge.curr_cum_vel = 0.0f;
+        edge.curr_iter_num_cars = 0.0f;
+      }
+      B18TrafficSP::rerouteActivePaths(cpuDynamicGraph, cpuDynamicPaths,
+                                       trafficVehicleVec, batchIndex);
+      std::vector<personPath> newPaths = B18TrafficSP::RoutingWrapper(
+          *cpuDynamicOdPairs, cpuDynamicGraph, *cpuDynamicDepTimes,
+          dynamicBatchStart, dynamicBatchEnd, batchIndex, trafficVehicleVec);
+      cpuDynamicPaths.insert(cpuDynamicPaths.end(), newPaths.begin(), newPaths.end());
+    }
+    cpuDynamicCudaFormat = B18TrafficSP::convertPathsToCUDAFormat(
+        cpuDynamicPaths, edgeIdToLaneMapNum, cpuDynamicGraph,
+        trafficVehicleVec, true);
+    indexPathVec.clear();
+    indexPathVec.reserve(cpuDynamicCudaFormat.size());
+    for (const uint edge : cpuDynamicCudaFormat) {
+      indexPathVec.push_back(
+          edge == static_cast<uint>(END_OF_PATH) ? static_cast<uint>(-1) : edge);
+    }
+  };
+  if (dynamicMode) {
+    currentTime = startTime;
+    prepareDynamicBatch(0);
+  }
+
   // 0. put data as references to simplified code
 
   int numPeople = trafficVehicleVec.size();
@@ -2249,6 +2366,16 @@ void B18TrafficSimulator::simulateInCPU(float startTimeH, float endTimeH) {
       printf("Time %.2fh (%.2f --> %.2f): %.0f%%\n", (currentTime / 3600.0f),
              (startTime / 3600.0f), (endTime / 3600.0f),
              100.0f - (100.0f * (endTime - currentTime) / (endTime - startTime)));
+    }
+
+    if (dynamicMode) {
+      while (dynamicBatchEnd <= currentTime + 1e-4f &&
+             dynamicBatchEnd < endTime - 1e-4f) {
+        ++dynamicBatchIndex;
+        dynamicBatchStart = startTime + dynamicBatchIndex * dynamicBatchSecs;
+        dynamicBatchEnd = std::min(endTime, dynamicBatchStart + dynamicBatchSecs);
+        prepareDynamicBatch(dynamicBatchIndex);
+      }
     }
 
     //bool anyActive=false;

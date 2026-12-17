@@ -35,6 +35,7 @@ def _write_scenario(
     partitions: list[int] | None = None,
     node_highway: dict[int, str] | None = None,
     edge_highway: dict[tuple[int, int], str] | None = None,
+    reroute_increment: int = 0,
 ) -> Path:
     network = root / "data" / "networks" / "correctness"
     network.mkdir(parents=True)
@@ -97,7 +98,7 @@ def _write_scenario(
                 f"END_HR={end_hour}",
                 "OD_DEMAND_FILENAME=od_demand.csv",
                 "SHOW_BENCHMARKS=false",
-                "REROUTE_INCREMENT=0",
+                f"REROUTE_INCREMENT={reroute_increment}",
                 f"NUM_GPUS={num_gpus}",
                 f"LIVE_VIZ={'true' if live_viz else 'false'}",
                 "LIVE_VIZ_FILE=live_frames.lpf",
@@ -453,6 +454,76 @@ def test_cpu_gpu_parity_stop_and_priority_control(tmp_path: Path) -> None:
     assert float(priority_gpu[0]["last_time_simulated"]) < float(
         priority_gpu[1]["last_time_simulated"]
     )
+
+
+@pytest.mark.parametrize("use_cpu", [False, True], ids=["gpu", "cpu"])
+def test_dynamic_routing_reroutes_active_vehicle_around_congestion(
+    tmp_path: Path, use_cpu: bool
+) -> None:
+    nodes = [
+        (0, -122.400, 37.700),
+        (1, -122.399, 37.700),
+        (2, -122.398, 37.700),
+        (3, -122.399, 37.701),
+        (4, -122.398, 37.702),
+    ]
+    edges = [
+        (100, 0, 1, 1000.0, 1, 5.0),
+        (110, 1, 2, 100.0, 1, 20.0),
+        (111, 2, 4, 100.0, 1, 20.0),
+        (120, 1, 3, 105.0, 1, 20.0),
+        (121, 3, 4, 105.0, 1, 20.0),
+    ]
+    trips = [(18000.0, 0, 4)] + [(18000.0, 1, 4) for _ in range(60)]
+    _write_scenario(
+        tmp_path,
+        nodes,
+        edges,
+        trips,
+        end_hour=5.02,
+        use_cpu=use_cpu,
+        reroute_increment=1,
+    )
+
+    output = _run_simulation(tmp_path)
+
+    assert "Rerouted 0/" not in output
+    route_lines = (tmp_path / "0_route5to5.csv").read_text(
+        encoding="utf-8"
+    ).splitlines()
+    target_line = next(line for line in route_lines if "[100," in line)
+    target_route = target_line.split(":", 1)[1].rsplit(":", 1)[0]
+    route_edges = [int(edge) for edge in target_route.strip("[]").split(",")]
+    assert 120 in route_edges and 121 in route_edges
+    assert 110 not in route_edges and 111 not in route_edges
+
+
+@pytest.mark.parametrize("use_cpu", [False, True], ids=["gpu", "cpu"])
+def test_dynamic_routing_preserves_future_departures_across_batches(
+    tmp_path: Path, use_cpu: bool
+) -> None:
+    nodes = [
+        (0, -122.400, 37.700),
+        (1, -122.390, 37.700),
+    ]
+    edges = [(100, 0, 1, 100.0, 1, 30.0)]
+    trips = [(18000.0, 0, 1), (18090.0, 0, 1)]
+    _write_scenario(
+        tmp_path,
+        nodes,
+        edges,
+        trips,
+        end_hour=5.05,
+        use_cpu=use_cpu,
+        reroute_increment=1,
+    )
+
+    _run_simulation(tmp_path)
+
+    people = _read_rows(tmp_path / "0_people5to5.csv")
+    assert len(people) == 2
+    assert all(int(person["active"]) == 2 for person in people)
+    assert all(float(person["distance"]) == pytest.approx(100.0) for person in people)
 
 
 def test_idm_free_flow_accelerates_toward_speed_limit(tmp_path: Path) -> None:
