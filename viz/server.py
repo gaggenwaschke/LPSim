@@ -9,15 +9,48 @@ Then open http://localhost:8080 in a browser.
 import argparse
 import csv
 import json
+import math
 import os
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
+
+
+def _load_edge_geometry(network_path):
+    geometry_file = os.path.join(network_path, "edge_geometry.csv")
+    if not os.path.isfile(geometry_file):
+        return {}
+
+    points_by_edge = {}
+    with open(geometry_file, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        required = {"uniqueid", "seq", "lon", "lat"}
+        if not reader.fieldnames or not required.issubset(reader.fieldnames):
+            return {}
+        for row in reader:
+            try:
+                edge_id = int(row["uniqueid"])
+                seq = int(row["seq"])
+                lon = float(row["lon"])
+                lat = float(row["lat"])
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(lon) or not math.isfinite(lat):
+                continue
+            points_by_edge.setdefault(edge_id, {})[seq] = (lon, lat)
+
+    edge_geometry = {}
+    for edge_id, points_by_seq in points_by_edge.items():
+        coordinates = [[lon, lat] for _, (lon, lat) in sorted(points_by_seq.items())]
+        if len(coordinates) >= 2:
+            edge_geometry[edge_id] = coordinates
+    return edge_geometry
 
 
 def load_network_geojson(network_path):
     """Convert network CSV to GeoJSON for deck.gl rendering."""
     nodes_file = os.path.join(network_path, "nodes.csv")
     edges_file = os.path.join(network_path, "edges.csv")
+    edge_geometry = _load_edge_geometry(network_path)
 
     nodes = {}
     with open(nodes_file) as f:
@@ -39,29 +72,27 @@ def load_network_geojson(network_path):
                 continue
             if u not in nodes or v not in nodes:
                 continue
+            edge_id = int(row.get("uniqueid", 0))
             src = nodes[u]
             dst = nodes[v]
-            edges_features.append({
-                "type": "Feature",
-                "geometry": {
-                    "type": "LineString",
-                    "coordinates": [
-                        [src["lon"], src["lat"]],
-                        [dst["lon"], dst["lat"]]
-                    ]
-                },
-                "properties": {
-                    "id": int(row.get("uniqueid", 0)),
-                    "lanes": int(float(row.get("lanes", 1))),
-                    "speed_mph": float(row.get("speed_mph", 30)),
-                    "length": float(row.get("length", 0)),
+            coordinates = edge_geometry.get(
+                edge_id,
+                [[src["lon"], src["lat"]], [dst["lon"], dst["lat"]]],
+            )
+            edges_features.append(
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "LineString", "coordinates": coordinates},
+                    "properties": {
+                        "id": edge_id,
+                        "lanes": int(float(row.get("lanes", 1))),
+                        "speed_mph": float(row.get("speed_mph", 30)),
+                        "length": float(row.get("length", 0)),
+                    },
                 }
-            })
+            )
 
-    return {
-        "type": "FeatureCollection",
-        "features": edges_features
-    }
+    return {"type": "FeatureCollection", "features": edges_features}
 
 
 class VizHandler(SimpleHTTPRequestHandler):
@@ -90,6 +121,7 @@ class VizHandler(SimpleHTTPRequestHandler):
 def make_handler(network_geojson):
     def handler(*args, **kwargs):
         return VizHandler(*args, network_geojson=network_geojson, **kwargs)
+
     return handler
 
 

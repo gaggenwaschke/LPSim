@@ -33,6 +33,7 @@ EDGE_COLUMNS = [
     "u",
     "v",
 ]
+GEOMETRY_COLUMNS = ["uniqueid", "seq", "lon", "lat"]
 
 LARGE_OSM_ID = 5_464_992_110  # larger than uint32, like current OSM data
 
@@ -79,6 +80,7 @@ def _write_graphml_fixture(path: Path) -> None:
         maxspeed="30 mph",
         highway="primary",
         oneway=True,
+        geometry="LINESTRING (-122.2700 37.8700, -122.2690 37.8702, -122.2680 37.8710)",
     )
     graph.add_edge(
         LARGE_OSM_ID,
@@ -89,6 +91,7 @@ def _write_graphml_fixture(path: Path) -> None:
         maxspeed="50 mph",
         highway="primary",
         oneway=True,
+        geometry="LINESTRING (-122.2700 37.8700, -122.2692 37.8708, -122.2680 37.8710)",
     )
 
     # OSM maxspeed without an explicit unit is kph. Missing lanes and speed
@@ -215,6 +218,52 @@ def test_exports_exact_current_schema_with_dense_ids(generated_network: Path) ->
     assert {int(row["osmid_v"]) for row in edges} <= osmids
 
 
+def test_exports_shape_points_for_the_selected_parallel_edge(
+    generated_network: Path,
+) -> None:
+    geometry_columns, geometry_rows = _read_csv(generated_network / "edge_geometry.csv")
+    _, edges = _read_csv(generated_network / "edges.csv")
+
+    assert geometry_columns == GEOMETRY_COLUMNS
+    selected = next(
+        row
+        for row in edges
+        if int(row["osmid_u"]) == LARGE_OSM_ID and int(row["osmid_v"]) == 2_002
+    )
+    selected_id = int(selected["uniqueid"])
+    selected_rows = [
+        row for row in geometry_rows if int(row["uniqueid"]) == selected_id
+    ]
+    assert [
+        (int(row["seq"]), float(row["lon"]), float(row["lat"])) for row in selected_rows
+    ] == [
+        (0, -122.27, 37.87),
+        (1, -122.2692, 37.8708),
+        (2, -122.268, 37.871),
+    ]
+    assert {int(row["uniqueid"]) for row in geometry_rows} <= {
+        int(row["uniqueid"]) for row in edges
+    }
+
+
+def test_omits_geometry_file_when_source_has_no_shape_points(tmp_path: Path) -> None:
+    graph = nx.MultiDiGraph()
+    graph.graph["crs"] = "epsg:4326"
+    graph.add_node(1, x=-122.27, y=37.87, ref="", highway="")
+    graph.add_node(2, x=-122.26, y=37.88, ref="", highway="")
+    graph.add_edge(1, 2, key=0, length=100.0, lanes=1, maxspeed="30 mph")
+    graph.add_edge(2, 1, key=0, length=100.0, lanes=1, maxspeed="30 mph")
+    source = tmp_path / "source.graphml"
+    output = tmp_path / "network"
+    nx.write_graphml(graph, source)
+
+    _assert_success(_generate_network(source, output))
+
+    assert (output / "nodes.csv").is_file()
+    assert (output / "edges.csv").is_file()
+    assert not (output / "edge_geometry.csv").exists()
+
+
 def test_keeps_largest_strong_component_and_removes_parallel_edges(
     generated_network: Path,
 ) -> None:
@@ -286,6 +335,9 @@ def test_export_is_byte_for_byte_deterministic(tmp_path: Path) -> None:
 
     assert (first / "nodes.csv").read_bytes() == (second / "nodes.csv").read_bytes()
     assert (first / "edges.csv").read_bytes() == (second / "edges.csv").read_bytes()
+    assert (first / "edge_geometry.csv").read_bytes() == (
+        second / "edge_geometry.csv"
+    ).read_bytes()
 
 
 def test_generated_network_works_with_existing_demand_and_partition_tools(

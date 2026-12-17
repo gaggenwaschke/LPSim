@@ -5,7 +5,9 @@
 The exporter accepts a live OSM place/bounding-box query or an offline GraphML
 file. It normalizes OSM attributes, reduces the MultiDiGraph to the single-edge
 ``(u, v)`` representation used by LPSim, assigns dense integer identifiers, and
-writes ``nodes.csv`` and ``edges.csv``.
+writes ``nodes.csv`` and ``edges.csv``. Curved edges also preserve their
+intermediate OSM coordinates in ``edge_geometry.csv`` when shape points are
+available.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ EDGE_COLUMNS = [
     "u",
     "v",
 ]
+GEOMETRY_COLUMNS = ["uniqueid", "seq", "lon", "lat"]
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,7 @@ class NormalizedEdge:
     lanes: int
     speed_mph: float
     source_key: str
+    geometry: tuple[tuple[float, float], ...] = ()
 
     @property
     def free_flow_time_seconds(self) -> float:
@@ -190,6 +194,92 @@ def _format_float(value: float, decimal_places: int) -> str:
     return text if text not in {"", "-0"} else "0"
 
 
+def _coordinate_pair(value: Any) -> Optional[tuple[float, float]]:
+    if isinstance(value, str):
+        tokens = value.replace(",", " ").split()
+        if len(tokens) < 2:
+            return None
+        try:
+            x, y = float(tokens[0]), float(tokens[1])
+        except ValueError:
+            return None
+    elif isinstance(value, (list, tuple)) and len(value) >= 2:
+        try:
+            x, y = float(value[0]), float(value[1])
+        except (TypeError, ValueError):
+            return None
+    else:
+        return None
+    if not math.isfinite(x) or not math.isfinite(y):
+        return None
+    return (x, y)
+
+
+def _wkt_coordinates(text: str) -> tuple[tuple[float, float], ...]:
+    upper = text.upper()
+    if "LINESTRING" not in upper:
+        return ()
+    coordinates: list[tuple[float, float]] = []
+    for group in re.findall(r"\(([^()]+)\)", text):
+        for point in group.split(","):
+            pair = _coordinate_pair(point)
+            if pair is not None:
+                coordinates.append(pair)
+    return tuple(coordinates)
+
+
+def _coerce_geometry_coordinates(value: Any) -> tuple[tuple[float, float], ...]:
+    if value is None:
+        return ()
+    if isinstance(value, float) and math.isnan(value):
+        return ()
+
+    geom_type = getattr(value, "geom_type", None)
+    if geom_type == "LineString":
+        coordinates: list[tuple[float, float]] = []
+        for point in value.coords:
+            pair = _coordinate_pair(point)
+            if pair is not None:
+                coordinates.append(pair)
+        return tuple(coordinates)
+    if isinstance(geom_type, str) and geom_type.startswith("MultiLineString"):
+        coordinates = []
+        for line in value.geoms:
+            coordinates.extend(_coerce_geometry_coordinates(line))
+        return tuple(coordinates)
+    if geom_type is not None:
+        return ()
+
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return ()
+        if text[:1] in "[(":
+            try:
+                parsed = ast.literal_eval(text)
+            except (SyntaxError, ValueError):
+                parsed = None
+            if parsed is not None and parsed != value:
+                return _coerce_geometry_coordinates(parsed)
+        return _wkt_coordinates(text)
+
+    if isinstance(value, (list, tuple)):
+        coordinates = []
+        for item in value:
+            if (
+                isinstance(item, (list, tuple))
+                and len(item) >= 2
+                and all(isinstance(number, (int, float)) for number in item[:2])
+            ):
+                pair = _coordinate_pair(item)
+                if pair is not None:
+                    coordinates.append(pair)
+            else:
+                coordinates.extend(_coerce_geometry_coordinates(item))
+        return tuple(coordinates)
+    return ()
+
+
 def _load_graphml(path: Path) -> Any:
     if not path.is_file():
         raise ValueError(f"GraphML file does not exist: {path}")
@@ -295,6 +385,7 @@ def _normalized_edges(
             ),
             speed_mph=_parse_speed_mph(data, default_speed_kph),
             source_key=str(key),
+            geometry=_coerce_geometry_coordinates(data.get("geometry")),
         )
         pair = (edge.osmid_u, edge.osmid_v)
         previous = selected.get(pair)
@@ -302,6 +393,32 @@ def _normalized_edges(
             selected[pair] = edge
 
     return list(selected.values())
+
+
+def _edge_shape(
+    edge: NormalizedEdge,
+    node_data: dict[int, dict[str, Any]],
+) -> tuple[tuple[float, float], ...]:
+    coordinates = edge.geometry
+    if len(coordinates) <= 2:
+        return ()
+    source = (float(node_data[edge.osmid_u]["x"]), float(node_data[edge.osmid_u]["y"]))
+    target = (float(node_data[edge.osmid_v]["x"]), float(node_data[edge.osmid_v]["y"]))
+
+    def squared_distance(
+        first: tuple[float, float], second: tuple[float, float]
+    ) -> float:
+        return (first[0] - second[0]) ** 2 + (first[1] - second[1]) ** 2
+
+    forward = squared_distance(coordinates[0], source) + squared_distance(
+        coordinates[-1], target
+    )
+    backward = squared_distance(coordinates[0], target) + squared_distance(
+        coordinates[-1], source
+    )
+    if backward < forward:
+        coordinates = tuple(reversed(coordinates))
+    return coordinates
 
 
 def _write_network(
@@ -357,6 +474,31 @@ def _write_network(
                     "v": node_indices[edge.osmid_v],
                 }
             )
+
+    geometry_path = output / "edge_geometry.csv"
+    shapes = [
+        (unique_id, shape)
+        for unique_id, edge in enumerate(ordered_edges)
+        if (shape := _edge_shape(edge, node_data))
+    ]
+    if shapes:
+        with geometry_path.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(
+                stream, fieldnames=GEOMETRY_COLUMNS, lineterminator="\n"
+            )
+            writer.writeheader()
+            for unique_id, shape in shapes:
+                for seq, (lon, lat) in enumerate(shape):
+                    writer.writerow(
+                        {
+                            "uniqueid": unique_id,
+                            "seq": seq,
+                            "lon": _format_float(lon, 10),
+                            "lat": _format_float(lat, 10),
+                        }
+                    )
+    else:
+        geometry_path.unlink(missing_ok=True)
 
 
 def generate_network(

@@ -53,7 +53,7 @@
     <a class="link" href="https://github.com/Xuan-1998/LPSim">GitHub</a>
 
     <script>
-    const {DeckGL, GeoJsonLayer, LineLayer} = deck;
+    const {DeckGL, GeoJsonLayer, PathLayer} = deck;
 
     const FRAME_MAGIC = 0x5653504c;
     const FRAME_VERSION = 2;
@@ -196,8 +196,7 @@
             const geom = edgeGeometry.get(frame.edgeIds[i]);
             if (!geom) continue;
             segments[n++] = {
-                source: geom.source,
-                target: geom.target,
+                path: geom.path,
                 ratio: frame.speeds[i] / geom.maxSpeedMps,
             };
         }
@@ -224,11 +223,10 @@
                     getLineColor: EMPTY_SEGMENT_COLOR,
                     getLineWidth: 1,
                 }),
-                new LineLayer({
+                new PathLayer({
                     id: 'segments',
                     data: occupiedSegments,
-                    getSourcePosition: d => d.source,
-                    getTargetPosition: d => d.target,
+                    getPath: d => d.path,
                     getColor: d => speedColor(d.ratio),
                     getWidth: 2,
                     widthUnits: 'pixels',
@@ -297,8 +295,7 @@
                 ? mph * 0.44704
                 : 16;
             edgeGeometry.set(f.properties.id, {
-                source: coords[0],
-                target: coords[1],
+                path: coords,
                 maxSpeedMps,
             });
         }

@@ -168,7 +168,11 @@ uv run --locked python tools/generate_network.py \
 The exporter keeps the largest strongly connected component by default,
 normalizes missing lane/speed attributes, reduces parallel OSM edges to the
 fastest free-flow edge, and writes dense sequential node/edge identifiers.
-Generate demand and optional GPU partitions with the existing tools below.
+When the source contains curved-edge geometry, the exporter also writes
+optional intermediate shape points to `edge_geometry.csv`; the static and live
+visualizers use those polylines when present and otherwise fall back to straight
+endpoint segments. Generate demand and optional GPU partitions with the existing
+tools below.
 
 ## Generate Synthetic Demand
 
