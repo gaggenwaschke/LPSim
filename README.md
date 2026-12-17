@@ -154,7 +154,7 @@ dependencies, then export a place directly to LPSim's current CSV schema:
 
 ```bash
 uv sync --locked --extra network
-uv run --locked python tools/generate_network.py \
+uv run --locked --extra network lpsim-network \
     --place "Berkeley, California, USA" \
     --output data/networks/berkeley
 ```
@@ -162,7 +162,7 @@ uv run --locked python tools/generate_network.py \
 For reproducible or offline conversion, pass an existing OSMnx GraphML file:
 
 ```bash
-uv run --locked python tools/generate_network.py \
+uv run --locked --extra network lpsim-network \
     --graphml berkeley.graphml \
     --output data/networks/berkeley
 ```
