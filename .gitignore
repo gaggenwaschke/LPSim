@@ -57,3 +57,6 @@ build/
 
 # Live visualization frame dumps (regenerated per run)
 /viz_out/
+
+# Large local-only 500k demand files (not tracked)
+/data/networks/**/od_demand_500k*.csv
