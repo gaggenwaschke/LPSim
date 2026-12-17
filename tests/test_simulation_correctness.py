@@ -29,6 +29,7 @@ def _write_scenario(
     *,
     end_hour: float = 6.0,
     live_viz: bool = False,
+    use_cpu: bool = False,
     live_viz_interval_s: float = 5.0,
     num_gpus: int = 1,
     partitions: list[int] | None = None,
@@ -67,7 +68,7 @@ def _write_scenario(
             [
                 "[General]",
                 "GUI=false",
-                "USE_CPU=false",
+                f"USE_CPU={'true' if use_cpu else 'false'}",
                 "NETWORK_PATH=data/networks/correctness/",
                 "USE_SP_ROUTING=true",
                 "USE_JOHNSON_ROUTING=false",
@@ -523,6 +524,201 @@ def test_live_viz_emits_only_known_occupied_segments(tmp_path: Path) -> None:
     }
     assert occupied_ids
     assert occupied_ids <= {edge[0] for edge in edges}
+
+
+def _run_cpu_gpu_scenario(
+    tmp_path: Path,
+    name: str,
+    nodes: list[tuple[int, float, float]],
+    edges: list[tuple[int, int, int, float, int, float]],
+    trips: list[tuple[float, int, int]],
+    *,
+    end_hour: float = 5.05,
+) -> tuple[list[dict[str, str]], list[dict[str, str]], list[str], list[str]]:
+    cpu_root = tmp_path / f"{name}_cpu"
+    gpu_root = tmp_path / f"{name}_gpu"
+    _write_scenario(
+        cpu_root,
+        nodes,
+        edges,
+        trips,
+        end_hour=end_hour,
+        use_cpu=True,
+    )
+    _write_scenario(
+        gpu_root,
+        nodes,
+        edges,
+        trips,
+        end_hour=end_hour,
+    )
+    _run_simulation(cpu_root)
+    _run_simulation(gpu_root)
+    cpu_people = _read_rows(cpu_root / "0_people5to5.csv")
+    gpu_people = _read_rows(gpu_root / "0_people5to5.csv")
+    cpu_routes = (
+        (cpu_root / "0_route5to5.csv").read_text(encoding="utf-8").splitlines()
+    )
+    gpu_routes = (
+        (gpu_root / "0_route5to5.csv").read_text(encoding="utf-8").splitlines()
+    )
+    return cpu_people, gpu_people, cpu_routes, gpu_routes
+
+
+def _assert_cpu_gpu_people_parity(
+    cpu_people: list[dict[str, str]],
+    gpu_people: list[dict[str, str]],
+    cpu_routes: list[str],
+    gpu_routes: list[str],
+) -> None:
+    assert len(cpu_people) == len(gpu_people)
+    assert cpu_routes == gpu_routes
+    for cpu, gpu in zip(cpu_people, gpu_people, strict=True):
+        for field in ("p", "init_intersection", "end_intersection"):
+            assert cpu[field] == gpu[field]
+        assert float(cpu["time_departure"]) == pytest.approx(
+            float(gpu["time_departure"]), abs=1e-3
+        )
+        assert float(cpu["distance"]) == pytest.approx(float(gpu["distance"]), abs=1e-3)
+        assert int(cpu["active"]) == int(gpu["active"])
+        assert int(cpu["path_length_cpu"]) == int(gpu["path_length_cpu"])
+        assert int(cpu["path_length_gpu"]) == int(gpu["path_length_gpu"])
+        assert float(cpu["last_time_simulated"]) == pytest.approx(
+            float(gpu["last_time_simulated"]), abs=2.5
+        )
+        assert float(cpu["avg_v(mph)"]) == pytest.approx(
+            float(gpu["avg_v(mph)"]), abs=2.0
+        )
+
+
+def test_cpu_gpu_parity_trip_lifecycle(tmp_path: Path) -> None:
+    nodes = [(0, -122.40, 37.70), (1, -122.39, 37.70)]
+    edges = [(100, 0, 1, 1200.0, 1, 20.0)]
+    departures = [18000.0, 18005.0]
+    cpu, gpu, cpu_routes, gpu_routes = _run_cpu_gpu_scenario(
+        tmp_path,
+        "lifecycle",
+        nodes,
+        edges,
+        [(departure, 0, 1) for departure in departures],
+    )
+
+    _assert_cpu_gpu_people_parity(cpu, gpu, cpu_routes, gpu_routes)
+    for people in (cpu, gpu):
+        assert all(int(person["active"]) == 2 for person in people)
+        assert [float(person["time_departure"]) for person in people] == departures
+        assert float(people[1]["last_time_simulated"]) > (
+            float(people[0]["last_time_simulated"]) + 4.0
+        )
+
+
+def test_cpu_gpu_parity_idm_free_flow_and_following(tmp_path: Path) -> None:
+    nodes = [(0, -122.40, 37.70), (1, -122.39, 37.70)]
+    edges = [(100, 0, 1, 1000.0, 1, 20.0)]
+    free_cpu, free_gpu, free_cpu_routes, free_gpu_routes = _run_cpu_gpu_scenario(
+        tmp_path,
+        "free_flow",
+        nodes,
+        edges,
+        [(18000.0, 0, 1)],
+    )
+    _assert_cpu_gpu_people_parity(
+        free_cpu, free_gpu, free_cpu_routes, free_gpu_routes
+    )
+    for people in (free_cpu, free_gpu):
+        assert len(people) == 1
+        assert int(people[0]["active"]) == 2
+        assert float(people[0]["distance"]) == pytest.approx(1000.0)
+
+    signal_nodes, signal_edges = _signalized_cross_network()
+    pair_cpu, pair_gpu, pair_cpu_routes, pair_gpu_routes = _run_cpu_gpu_scenario(
+        tmp_path,
+        "following",
+        signal_nodes,
+        signal_edges,
+        [(18000.0, 0, 2), (18005.0, 0, 2)],
+    )
+    _assert_cpu_gpu_people_parity(pair_cpu, pair_gpu, pair_cpu_routes, pair_gpu_routes)
+    for people in (pair_cpu, pair_gpu):
+        assert len(people) == 2
+        assert all(int(person["active"]) == 2 for person in people)
+        assert float(people[1]["last_time_simulated"]) >= float(
+            people[0]["last_time_simulated"]
+        )
+
+
+def test_cpu_gpu_parity_traffic_signal_wait_and_proceed(tmp_path: Path) -> None:
+    nodes, edges = _signalized_cross_network()
+    cpu, gpu, cpu_routes, gpu_routes = _run_cpu_gpu_scenario(
+        tmp_path,
+        "signal",
+        nodes,
+        edges,
+        [(18000.0, 0, 2), (18000.0, 3, 4)],
+    )
+    _assert_cpu_gpu_people_parity(cpu, gpu, cpu_routes, gpu_routes)
+    for people in (cpu, gpu):
+        assert all(int(person["active"]) == 2 for person in people)
+        red_approach = people[0]
+        green_approach = people[1]
+        assert float(green_approach["last_time_simulated"]) < 18020.0
+        assert float(red_approach["last_time_simulated"]) > (
+            float(green_approach["last_time_simulated"]) + 10.0
+        )
+
+
+def test_cpu_gpu_parity_lane_change_clear_and_blocked(tmp_path: Path) -> None:
+    nodes = [
+        (0, -122.401, 37.700),
+        (1, -122.400, 37.700),
+        (2, -122.399, 37.700),
+        (3, -122.400, 37.699),
+        (4, -122.400, 37.701),
+    ]
+    edges = [
+        (100, 0, 1, 120.0, 2, 20.0),
+        (101, 1, 2, 60.0, 2, 20.0),
+        (102, 3, 1, 60.0, 1, 20.0),
+        (103, 1, 4, 60.0, 1, 20.0),
+    ]
+    clear_cpu, clear_gpu, clear_cpu_routes, clear_gpu_routes = (
+        _run_cpu_gpu_scenario(
+            tmp_path,
+            "lane_clear",
+            nodes,
+            edges,
+            [(18000.0, 0, 2), (18006.5, 0, 2)],
+        )
+    )
+    _assert_cpu_gpu_people_parity(
+        clear_cpu, clear_gpu, clear_cpu_routes, clear_gpu_routes
+    )
+    for people in (clear_cpu, clear_gpu):
+        assert all(int(person["active"]) == 2 for person in people)
+        assert float(people[1]["last_time_simulated"]) < float(
+            people[0]["last_time_simulated"]
+        )
+
+    blocked_cpu, blocked_gpu, blocked_cpu_routes, blocked_gpu_routes = (
+        _run_cpu_gpu_scenario(
+            tmp_path,
+            "lane_blocked",
+            nodes,
+            edges,
+            [(18000.0, 0, 2), (18006.0, 0, 2), (18006.5, 0, 2)],
+        )
+    )
+    _assert_cpu_gpu_people_parity(
+        blocked_cpu, blocked_gpu, blocked_cpu_routes, blocked_gpu_routes
+    )
+    for people in (blocked_cpu, blocked_gpu):
+        assert all(int(person["active"]) == 2 for person in people)
+        assert float(people[2]["last_time_simulated"]) > (
+            float(people[0]["last_time_simulated"]) + 1.0
+        )
+        assert float(people[2]["last_time_simulated"]) > float(
+            people[1]["last_time_simulated"]
+        )
 
 
 def test_two_gpu_partition_preserves_single_gpu_trip_outcomes(tmp_path: Path) -> None:
