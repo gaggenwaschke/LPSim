@@ -8,3 +8,7 @@ __pycache__
 build
 build-*
 Makefile
+data/experiments
+**/route_cache_*.bin
+**/*.lpf
+viz_out

@@ -66,9 +66,20 @@ RUN wget -q "https://codeload.github.com/UDST/pandana/tar.gz/${LPSIM_PANDANA_COM
 ENV LD_LIBRARY_PATH=/usr/include/pandana/src:/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64
 
 WORKDIR /lpsim
+ENV UV_LINK_MODE=copy
+ENV UV_NO_DEV=1
+
+# Install Python dependencies in their own layer so source changes do not
+# invalidate the dependency sync. The cache mount keeps uv's cache across builds.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=bind,source=uv.lock,target=uv.lock \
+    --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
+    uv sync --frozen --no-install-project --no-dev
+
 COPY . .
 
-RUN uv sync --locked --no-dev
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev
 
 RUN mkdir -p build && cd build && \
     cmake .. \
