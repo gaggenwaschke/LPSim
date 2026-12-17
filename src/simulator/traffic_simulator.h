@@ -70,6 +70,11 @@ class B18TrafficSimulator {
 
   void simulateInCPU_MultiPass(int numOfPasses,
                                float startTimeH, float endTimeH, bool useJohnsonRouting);
+  void simulateInCPU_MultiPassSP(
+      int numOfPasses, float startTimeH, float endTimeH,
+      const std::shared_ptr<abm::Graph>& graph_,
+      const std::vector<std::array<abm::graph::vertex_t, 2>>& all_od_pairs,
+      const std::vector<float>& dep_times);
   void simulateInCPU_Onepass(float startTimeH, float endTimeH,
                              bool useJohnsonRouting);
   void simulateInCPU(float startTimeH, float endTimeH);

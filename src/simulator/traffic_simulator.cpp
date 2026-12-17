@@ -1191,6 +1191,10 @@ void simulateOnePersonCPU(
       trafficVehicleVec[p].num_steps = 1;
       trafficVehicleVec[p].co = 0.0f;
       trafficVehicleVec[p].gas = 0.0f;
+      trafficVehicleVec[p].dist_traveled = 0.0f;
+      trafficVehicleVec[p].cum_v = 0.0f;
+      trafficVehicleVec[p].last_time_simulated = currentTime;
+      trafficVehicleVec[p].path_length_gpu = 0;
       //trafficVehicleVec[p].nextPathEdge++;//incremet so it continues in next edge
       // set up next edge info
       uint nextEdge = indexPathVec[trafficVehicleVec[p].indexPathCurr + 1];
@@ -1217,10 +1221,9 @@ void simulateOnePersonCPU(
 
   ///////////////////////////////
   //2. it is moving
-  if (float(currentTime) == int(
-        currentTime)) { // assuming deltatime = 0.5f --> each second
-    trafficVehicleVec[p].num_steps++;
-  }
+  trafficVehicleVec[p].last_time_simulated = std::max(
+      currentTime, trafficVehicleVec[p].last_time_simulated);
+  trafficVehicleVec[p].num_steps++;
 
   //2.1 try to move
   float numMToMove;
@@ -1280,7 +1283,7 @@ void simulateOnePersonCPU(
   }
 
   // b) TRAFFIC LIGHT
-  if (byteInLine < numOfCells && found == false &&
+  if (nextEdge != -1 && byteInLine < numOfCells && found == false &&
       numCellsCheck > 0) { //before traffic signaling (and not cell limited)
     if (trafficLights[currentEdge + trafficVehicleVec[p].numOfLaneInEdge] ==
         0x00) { //red
@@ -1425,6 +1428,7 @@ void simulateOnePersonCPU(
     trafficVehicleVec[p].v = 0;
     dv_dt = 0.0f;
   }
+  trafficVehicleVec[p].cum_v += trafficVehicleVec[p].v;
 
   if (calculatePollution &&
       ((float(currentTime) == int(
@@ -1794,6 +1798,9 @@ void simulateOnePersonCPU(
   /*ushort curr_intersection=trafficVehicleVec[p].edgeNextInters;
   ushort end_intersection=trafficVehicleVec[p].end_intersection;
   //2.1 check if end*/
+  trafficVehicleVec[p].dist_traveled += edgesData[currentEdge].length;
+  trafficVehicleVec[p].path_length_gpu++;
+
   if (nextEdge == -1) { //if(curr_intersection==end_intersection){
     if (DEBUG_TRAFFIC == 1) {
       printf("    2.1 Person: %d FINISHED\n", p);
@@ -2071,6 +2078,44 @@ void B18TrafficSimulator::simulateInCPU_MultiPass(int numOfPasses,
 
   if (DEBUG_SIMULATOR) {
     printf("<<simulateInCPU_MultiPass\n");
+  }
+}//
+
+void B18TrafficSimulator::simulateInCPU_MultiPassSP(
+    int numOfPasses, float startTimeH, float endTimeH,
+    const std::shared_ptr<abm::Graph>& graph_,
+    const std::vector<std::array<abm::graph::vertex_t, 2>>& all_od_pairs,
+    const std::vector<float>& dep_times) {
+  createLaneMapSP(graph_);
+
+  for (int nP = 0; nP < numOfPasses; nP++) {
+    printf("\nNumber of pass %d of %d\n", nP, numOfPasses);
+    resetPeopleJobANDintersections();
+    for (auto& vehicle : trafficVehicleVec) {
+      vehicle.indexPathInit = INIT_EDGE_INDEX_NOT_SET;
+    }
+
+    std::vector<personPath> pathsInVertexes = B18TrafficSP::RoutingWrapper(
+        all_od_pairs, graph_, dep_times, startTimeH * 3600.0f,
+        endTimeH * 3600.0f, 0, trafficVehicleVec);
+    std::vector<uint> allPathsInEdgesCUDAFormat =
+        B18TrafficSP::convertPathsToCUDAFormat(
+            pathsInVertexes, edgeIdToLaneMapNum, graph_, trafficVehicleVec);
+
+    indexPathVec.clear();
+    indexPathVec.reserve(allPathsInEdgesCUDAFormat.size());
+    for (const uint edge : allPathsInEdgesCUDAFormat) {
+      indexPathVec.push_back(
+          edge == static_cast<uint>(END_OF_PATH) ? static_cast<uint>(-1) : edge);
+    }
+
+    printf("***Start simulateInCPU \n");
+    simulateInCPU(startTimeH, endTimeH);
+    printf("***End simulateInCPU \n");
+    savePeopleAndRoutesSP(pathsInVertexes, allPathsInEdgesCUDAFormat,
+                          edgeIdToLaneMapNum, nP, graph_,
+                          static_cast<int>(startTimeH),
+                          static_cast<int>(endTimeH), edgesData);
   }
 }//
 

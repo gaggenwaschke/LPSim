@@ -192,8 +192,14 @@ void B18CommandLineVersion::runB18Simulation() {
 
   
   if (useCPU) {
-    b18TrafficSimulator.simulateInCPU_MultiPass(numOfPasses, startSimulationH, endSimulationH,
-        useJohnsonRouting);
+    if (useSP) {
+      b18TrafficSimulator.simulateInCPU_MultiPassSP(
+          numOfPasses, startSimulationH, endSimulationH, street_graph,
+          all_od_pairs_, dep_times);
+    } else {
+      b18TrafficSimulator.simulateInCPU_MultiPass(
+          numOfPasses, startSimulationH, endSimulationH, useJohnsonRouting);
+    }
   } else {
     b18TrafficSimulator.liveVizEnabled = liveViz;
     b18TrafficSimulator.liveVizFile = liveVizFile;
