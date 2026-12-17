@@ -407,6 +407,65 @@ def test_idm_follower_is_delayed_by_stopped_leader(tmp_path: Path) -> None:
     assert float(follower["avg_v(mph)"]) < float(solo["avg_v(mph)"])
 
 
+def test_lane_change_overtakes_only_when_adjacent_lane_is_clear(
+    tmp_path: Path,
+) -> None:
+    nodes = [
+        (0, -122.401, 37.700),
+        (1, -122.400, 37.700),
+        (2, -122.399, 37.700),
+        (3, -122.400, 37.699),
+        (4, -122.400, 37.701),
+    ]
+    edges = [
+        (100, 0, 1, 120.0, 2, 20.0),
+        (101, 1, 2, 60.0, 2, 20.0),
+        (102, 3, 1, 60.0, 1, 20.0),
+        (103, 1, 4, 60.0, 1, 20.0),
+    ]
+    clear_root = tmp_path / "clear"
+    blocked_root = tmp_path / "blocked"
+    _write_scenario(
+        clear_root,
+        nodes,
+        edges,
+        [(18000.0, 0, 2), (18006.5, 0, 2)],
+        end_hour=5.05,
+    )
+    _write_scenario(
+        blocked_root,
+        nodes,
+        edges,
+        [(18000.0, 0, 2), (18006.0, 0, 2), (18006.5, 0, 2)],
+        end_hour=5.05,
+    )
+
+    _run_simulation(clear_root)
+    _run_simulation(blocked_root)
+
+    clear = _read_rows(clear_root / "0_people5to5.csv")
+    assert len(clear) == 2
+    assert all(int(person["active"]) == 2 for person in clear)
+    assert all(float(person["distance"]) == pytest.approx(180.0) for person in clear)
+    clear_leader, clear_follower = clear
+    assert float(clear_follower["last_time_simulated"]) < (
+        float(clear_leader["last_time_simulated"]) - 2.0
+    )
+
+    blocked = _read_rows(blocked_root / "0_people5to5.csv")
+    assert len(blocked) == 3
+    assert all(int(person["active"]) == 2 for person in blocked)
+    assert all(
+        float(person["distance"]) == pytest.approx(180.0) for person in blocked
+    )
+    blocked_leader = blocked[0]
+    blocked_follower = blocked[2]
+    assert float(blocked_follower["time_departure"]) == 18006.5
+    assert float(blocked_follower["last_time_simulated"]) > (
+        float(blocked_leader["last_time_simulated"]) + 1.0
+    )
+
+
 def test_fractional_simulation_window_does_not_run_past_end(tmp_path: Path) -> None:
     nodes = [(0, -122.40, 37.70), (1, -122.39, 37.70)]
     edges = [(100, 0, 1, 1000.0, 1, 30.0)]
