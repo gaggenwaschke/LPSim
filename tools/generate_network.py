@@ -70,7 +70,7 @@ def _require_networkx() -> Any:
     except ModuleNotFoundError as error:
         raise RuntimeError(
             "Network generation dependencies are missing. "
-            "Install them with: pip install -e '.[network]'"
+            "Install them with: uv sync --locked --extra network"
         ) from error
     return nx
 
@@ -81,7 +81,7 @@ def _require_osmnx() -> Any:
     except ModuleNotFoundError as error:
         raise RuntimeError(
             "Live OpenStreetMap downloads require OSMnx. "
-            "Install it with: pip install -e '.[network]'"
+            "Install it with: uv sync --locked --extra network"
         ) from error
     return ox
 

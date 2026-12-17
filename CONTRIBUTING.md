@@ -17,13 +17,14 @@ The Dockerfile is a multi-stage Ubuntu 26.04 / CUDA 13.5.1 / Qt6 image that
 builds Boost and Pandana (libchrouting) from source. The build also compiles and
 runs `test_live_viz`.
 
-For Python tools and tests (Python 3.10 or newer), install development
-dependencies on the host:
+For Python tools and tests (Python 3.10 or newer), install `uv` and sync the
+development environment on the host:
 
 ```bash
-python3 -m pip install -e ".[dev,tools]"
-python3 -m pytest tests/ -q
-ruff check . && black --check .
+uv sync --locked --extra dev --extra tools
+uv run --locked pytest tests/ -q
+uv run --locked ruff check tests tools/benchmark_simulation.py
+uv run --locked black --check tests tools/benchmark_simulation.py
 ```
 
 ## Development Workflow
@@ -35,7 +36,7 @@ ruff check . && black --check .
 4. Run the Python test suite and linters on the host
 5. Test GPU simulation changes with the bundled `sf_bay_area` network
 6. Push and create a PR against `multi-gpu-multimode`
-7. CI builds the tracked Docker image and runs pytest/tool smoke checks
+7. CI builds the tracked Docker image and runs uv-managed pytest/tool smoke checks
 
 ## Code Style
 
@@ -58,22 +59,22 @@ CPU-only runners and runs the Python tests on the host.
 
 ```bash
 # Host test suite (GPU integration cases skip unless a simulator is configured)
-python3 -m pytest tests/ -q
+uv run --locked --extra dev pytest tests/ -q
 
 # C++ live-viz encoder test: built and run by docker build, or locally via CMake
 ctest --test-dir build -R live_viz_format
 # or: ./build/test_live_viz
 
 # GPU simulation correctness tests with a built runtime image and an available GPU
-LPSIM_DOCKER_IMAGE=lpsim python3 -m pytest tests/test_simulation_correctness.py -q
+LPSIM_DOCKER_IMAGE=lpsim uv run --locked --extra dev pytest tests/test_simulation_correctness.py -q
 # Or use a locally built simulator binary
-LPSIM_SIMULATOR_BIN=build/lpsim python3 -m pytest tests/test_simulation_correctness.py -q
+LPSIM_SIMULATOR_BIN=build/lpsim uv run --locked --extra dev pytest tests/test_simulation_correctness.py -q
 
 # Opt-in benchmark (timings are recorded manually; they are not test thresholds)
-LPSIM_DOCKER_IMAGE=lpsim lpsim-benchmark --runs 3
+LPSIM_DOCKER_IMAGE=lpsim uv run --locked lpsim-benchmark --runs 3
 
 # Generate test demand
-python3 tools/generate_demand.py --network data/networks/sf_bay_area --num-trips 1000
+uv run --locked python tools/generate_demand.py --network data/networks/sf_bay_area --num-trips 1000
 
 # Run simulation (requires GPU)
 docker run --gpus all --rm lpsim ./build/lpsim
@@ -87,7 +88,8 @@ They check functional outputs only. Set either `LPSIM_DOCKER_IMAGE` or
 `LPSIM_SIMULATOR_BIN` to enable them; otherwise they are skipped so host-only
 test runs do not require a GPU.
 The opt-in benchmark and its results log are documented in
-`tests/BENCHMARK_RESULTS.md`.
+`tests/BENCHMARK_RESULTS.md`; after `uv sync --locked`, run it with
+`uv run --locked lpsim-benchmark --runs 3`.
 
 To try the live visualizer, enable `LIVE_VIZ=true` in
 `data/command_line_options.ini` (SP routing only) and follow the instructions in

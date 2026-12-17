@@ -55,7 +55,7 @@ artifact inspection, and native/JIT validation commands.
 ### Static network view
 
 ```bash
-python3 viz/server.py --network data/networks/sf_bay_area
+uv run --locked python viz/server.py --network data/networks/sf_bay_area
 # Open http://localhost:8080
 ```
 
@@ -86,7 +86,7 @@ Then start the live bridge on the host (the runtime image has no Python) and
 open the live page:
 
 ```bash
-python3 viz/live_server.py \
+uv run --locked python viz/live_server.py \
     --frames viz_out/live_frames.lpf \
     --network data/networks/sf_bay_area \
     --port 8080 --max-fps 30
@@ -107,12 +107,14 @@ rendering at 30 FPS by default. Override the browser cap with `?maxFps=15` (or
 
 ## Development and Tests
 
-Python 3.10 or newer is required for the tools, RL environment, and tests.
+Python 3.10 or newer and `uv` are required for the tools, RL environment, and
+tests. See the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
-python3 -m pip install -e ".[dev,tools]"
-python3 -m pytest tests/ -q
-ruff check . && black --check .
+uv sync --locked --extra dev --extra tools
+uv run --locked pytest tests/ -q
+uv run --locked ruff check tests tools/benchmark_simulation.py
+uv run --locked black --check tests tools/benchmark_simulation.py
 ```
 
 For C++ tests, build inside the CUDA development image (or a native toolchain
@@ -145,12 +147,12 @@ microsimulation phase dropped from about 103 s to about 43 s on an RTX 2070.
 
 ## Generate a Custom OpenStreetMap Network
 
-With Python 3.10 or newer, install the optional network-generation dependencies,
-then export a place directly to LPSim's current CSV schema:
+With Python 3.10 or newer, install `uv` and the optional network-generation
+dependencies, then export a place directly to LPSim's current CSV schema:
 
 ```bash
-pip install -e ".[network]"
-python3 tools/generate_network.py \
+uv sync --locked --extra network
+uv run --locked python tools/generate_network.py \
     --place "Berkeley, California, USA" \
     --output data/networks/berkeley
 ```
@@ -158,7 +160,7 @@ python3 tools/generate_network.py \
 For reproducible or offline conversion, pass an existing OSMnx GraphML file:
 
 ```bash
-python3 tools/generate_network.py \
+uv run --locked python tools/generate_network.py \
     --graphml berkeley.graphml \
     --output data/networks/berkeley
 ```
@@ -171,7 +173,7 @@ Generate demand and optional GPU partitions with the existing tools below.
 ## Generate Synthetic Demand
 
 ```bash
-python3 tools/generate_demand.py \
+uv run --locked python tools/generate_demand.py \
     --network data/networks/sf_bay_area \
     --num-trips 10000 --model poisson --seed 42
 ```

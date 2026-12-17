@@ -7,7 +7,7 @@ in the LPSim data format. Supports uniform random, gravity model, and
 Poisson arrival patterns.
 
 Usage:
-    python tools/generate_demand.py --network LivingCity/data/networks/sf_bay_area \
+    uv run --locked python tools/generate_demand.py --network data/networks/sf_bay_area \
                                     --num-trips 10000 \
                                     --start-hour 5 --end-hour 12 \
                                     --model uniform \

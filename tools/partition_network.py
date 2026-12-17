@@ -7,7 +7,7 @@ to a GPU partition. Uses METIS for min-cut balanced partitioning when
 available, falls back to spatial bisection (longitude-based) otherwise.
 
 Usage:
-    python tools/partition_network.py \
+    uv run --locked --extra partition python tools/partition_network.py \
         --network LivingCity/data/networks/sf_bay_area \
         --num-parts 4 \
         --method metis
@@ -62,7 +62,7 @@ def partition_metis(num_nodes, adjacency, num_parts):
     try:
         import pymetis
     except ImportError:
-        print("pymetis not installed. Install with: pip install pymetis")
+        print("pymetis not installed. Install with: uv sync --locked --extra partition")
         print("Falling back to spatial partitioning.")
         return None
 

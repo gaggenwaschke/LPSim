@@ -29,7 +29,8 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest", "black", "ruff", "networkx>=3.1"]
 network = ["networkx>=3.1", "osmnx>=2.0,<3"]
-tools = ["matplotlib", "pandas", "seaborn"]
+tools = ["matplotlib", "pandas", "pynvml>=12", "seaborn"]
+partition = ["pymetis>=2023.1"]
 
 [project.urls]
 Homepage = "https://github.com/Xuan-1998/LPSim"

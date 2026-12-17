@@ -16,6 +16,8 @@ ARG LPSIM_CUDA_RUNTIME_IMAGE=nvidia/cuda:13.5.1-runtime-ubuntu26.04
 ############################
 FROM ${LPSIM_CUDA_DEVEL_IMAGE} AS build
 
+COPY --from=ghcr.io/astral-sh/uv:0.9.26 /uv /uvx /bin/
+
 ARG LPSIM_CUDA_ARCHITECTURES=""
 # Host compiler flags (warnings, optimization, ...).
 ARG LPSIM_CXXFLAGS="-w"
@@ -29,7 +31,7 @@ ARG LPSIM_PANDANA_COMMIT=f0cf410560f5491c4d204dc4ce272fc15a9ec587
 
 RUN apt-get update -qq && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-        build-essential cmake python3-pip \
+        build-essential cmake python3 python3-venv \
         qt6-base-dev libqt6opengl6-dev \
         libglew-dev libfontconfig1 mesa-common-dev \
         wget ca-certificates && \
@@ -66,7 +68,7 @@ ENV LD_LIBRARY_PATH=/usr/include/pandana/src:/usr/local/cuda/lib64:/usr/local/nv
 WORKDIR /lpsim
 COPY . .
 
-RUN python3 -m pip install --no-cache-dir --break-system-packages -e .
+RUN uv sync --locked --no-dev
 
 RUN mkdir -p build && cd build && \
     cmake .. \
@@ -74,10 +76,10 @@ RUN mkdir -p build && cd build && \
         -DCMAKE_CXX_FLAGS="${LPSIM_CXXFLAGS} ${LPSIM_ARCH_FLAGS}" && \
     make -j$(nproc) && \
     if [ -z "${LPSIM_CUDA_ARCHITECTURES}" ]; then \
-        python3 ../tools/check_cuda_artifacts.py lpsim \
+        uv run --locked python ../tools/check_cuda_artifacts.py lpsim \
             --require-real 80 89 90 100 --require-virtual 80 100; \
     else \
-        python3 ../tools/check_cuda_artifacts.py lpsim; \
+        uv run --locked python ../tools/check_cuda_artifacts.py lpsim; \
     fi && \
     ./test_live_viz && \
     ldd lpsim

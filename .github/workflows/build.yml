@@ -37,19 +37,23 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v7
+      - uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.12"
+          version: "0.9.26"
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
 
       - name: Install package
-        run: pip install -e ".[dev]"
+        run: uv sync --locked --extra dev
 
       - name: Unit tests
-        run: python -m pytest tests/ -q
+        run: uv run --locked pytest tests/ -q
 
       - name: Python tools check
         run: |
-          python tools/generate_demand.py --network data/networks/sf_bay_area \
+          uv run --locked python tools/generate_demand.py --network data/networks/sf_bay_area \
             --num-trips 100 --model uniform --seed 1 --output /dev/null
-          python tools/partition_network.py --network data/networks/sf_bay_area \
+          uv run --locked python tools/partition_network.py --network data/networks/sf_bay_area \
             --num-parts 2 --method spatial --output /dev/null

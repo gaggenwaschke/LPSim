@@ -9,17 +9,17 @@ each run so every run uses the same fresh-cache setup.
 Run three fresh-cache measurements with a local binary:
 
 ```bash
-LPSIM_SIMULATOR_BIN=build/lpsim lpsim-benchmark --runs 3
+LPSIM_SIMULATOR_BIN=build/lpsim uv run --locked lpsim-benchmark --runs 3
 ```
 
 Or run against a GPU-enabled Docker image:
 
 ```bash
-LPSIM_DOCKER_IMAGE=lpsim lpsim-benchmark --runs 3
+LPSIM_DOCKER_IMAGE=lpsim uv run --locked lpsim-benchmark --runs 3
 ```
 
-After installing the project in editable mode, `lpsim-benchmark --runs 3` uses
-`build/lpsim` automatically when no backend environment variable is set. The
+After `uv sync --locked`, `uv run --locked lpsim-benchmark --runs 3` uses `build/lpsim`
+automatically when no backend environment variable is set. The
 `tests/bench_baseline.sh` wrapper remains available for source checkouts.
 
 The script prints both the simulator-reported GPU simulation time and the

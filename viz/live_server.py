@@ -5,7 +5,7 @@ and streams raw binary frames to the browser over HTTP.
 
 Usage (while a simulation with LIVE_VIZ=true is running):
 
-    python viz/live_server.py --frames viz_out/live_frames.lpf \
+    uv run --locked python viz/live_server.py --frames viz_out/live_frames.lpf \
         --network data/networks/sf_bay_area --port 8080 --max-fps 30
 
 Then open http://localhost:8080

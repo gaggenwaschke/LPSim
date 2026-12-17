@@ -6,7 +6,7 @@ This is NOT a simplified env — it calls the actual LPSim binary which runs
 contraction hierarchies routing + GPU microsimulation on H200.
 
 Usage (from project root, with build/lpsim available):
-    python3 tools/gpu_rl_training.py --episodes 20
+    uv run --locked python tools/gpu_rl_training.py --episodes 20
 """
 
 import subprocess

@@ -7,9 +7,9 @@ computes the proportional share each GPU should handle based on its
 free memory. Output is a weights file that the partitioner uses.
 
 Usage:
-    python tools/gpu_partition_weights.py --num-gpus 4
+    uv run --locked --extra tools python tools/gpu_partition_weights.py --num-gpus 4
 
-Requires: pynvml (pip install pynvml)
+Requires: pynvml (install with ``uv sync --locked --extra tools``)
 """
 
 import argparse

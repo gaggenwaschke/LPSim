@@ -54,7 +54,7 @@ default targets (`sm_80` and newer) are unaffected.
 The artifact checker wraps `cuobjdump` and fails when a required image is absent:
 
 ```bash
-python3 tools/check_cuda_artifacts.py build/lpsim \
+uv run --locked python tools/check_cuda_artifacts.py build/lpsim \
   --require-real 80 89 90 100 \
   --require-virtual 80 100
 ```

@@ -7,7 +7,7 @@ autonomous vehicles to minimize passenger wait time. It uses the
 LPSim GPU simulator as the environment backend.
 
 Usage (on a GPU node):
-    python tools/train_dispatch_rl.py --episodes 50 --num-avs 100
+    uv run --locked python tools/train_dispatch_rl.py --episodes 50 --num-avs 100
 
 Output: training curves, policy checkpoint, evaluation metrics.
 """

@@ -3,6 +3,7 @@ LivingCity/berkeley_2018/*
 .git
 .pytest_cache
 .ruff_cache
+.venv
 __pycache__
 build
 build-*

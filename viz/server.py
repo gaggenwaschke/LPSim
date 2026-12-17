@@ -2,7 +2,7 @@
 """
 LPSim Web Visualizer: serves network + simulation state via HTTP.
 
-Run: python viz/server.py --network data/networks/sf_bay_area --port 8080
+Run: uv run --locked python viz/server.py --network data/networks/sf_bay_area --port 8080
 Then open http://localhost:8080 in a browser.
 """
 
