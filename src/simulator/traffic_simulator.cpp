@@ -546,6 +546,8 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
         liveVizWriter = std::make_unique<LiveVizWriter>();
         if (!liveVizWriter->open(networkPathSP, liveVizFile)) {
           liveVizWriter.reset();
+        } else {
+          liveVizWriter->setTimeStep(deltaTime);
         }
       }
     }

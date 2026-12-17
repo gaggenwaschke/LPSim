@@ -5,16 +5,23 @@ The stream is a concatenation of little-endian frames.
 Header (24 bytes, all versions):
     magic          char[4]   b"LPSV"
     version        uint32    1 = per-vehicle, 2 = legacy per-segment,
-                              3 = per-segment with active agent count
+                              3 = per-segment with active agents,
+                              4 = per-segment with agents and timestep
     t              float64   simulated time in seconds
     count          uint32    number of segment records
     payload_bytes  uint32    byte length of the payload
 
-Version 3 payload (current, 4 + count * 8 bytes):
+Version 4 payload (current, 8 + count * 8 bytes):
     active_agents   uint32   number of active simulated agents
+    time_step       float32  simulation timestep in seconds
     edge_id[count]  uint32   network edges.csv uniqueid
     speed[count]    float32  average vehicle speed on the segment (m/s)
     Empty segments are omitted and rendered by the client at speed 0.
+
+Version 3 payload (legacy, 4 + count * 8 bytes):
+    active_agents   uint32
+    edge_id[count]  uint32
+    speed[count]    float32
 
 Version 2 payload (legacy, per occupied road segment, count * 8 bytes):
     edge_id[count]  uint32
@@ -33,7 +40,8 @@ import numpy as np
 
 FRAME_MAGIC = b"LPSV"
 FRAME_VERSION_VEHICLES = 1
-FRAME_VERSION_SEGMENTS = 3
+FRAME_VERSION_SEGMENTS = 4
+FRAME_VERSION_SEGMENTS_AGENTS = 3
 FRAME_VERSION_SEGMENTS_LEGACY = 2
 FRAME_VERSION = FRAME_VERSION_SEGMENTS
 # magic(4) | version(u32) | t(f64) | count(u32) | payload_bytes(u32)
@@ -43,6 +51,7 @@ VEHICLE_BYTES = 4 + 8 + 8 + 4
 # per occupied segment: edge_id(u32) | speed(f32)
 SEGMENT_BYTES = 4 + 4
 AGENT_HEADER_BYTES = 4
+TIMESTEP_BYTES = 4
 
 
 def expected_payload_bytes(version, count):
@@ -50,8 +59,10 @@ def expected_payload_bytes(version, count):
         return count * VEHICLE_BYTES
     if version == FRAME_VERSION_SEGMENTS_LEGACY:
         return count * SEGMENT_BYTES
-    if version == FRAME_VERSION_SEGMENTS:
+    if version == FRAME_VERSION_SEGMENTS_AGENTS:
         return AGENT_HEADER_BYTES + count * SEGMENT_BYTES
+    if version == FRAME_VERSION_SEGMENTS:
+        return AGENT_HEADER_BYTES + TIMESTEP_BYTES + count * SEGMENT_BYTES
     return None
 
 
@@ -141,11 +152,14 @@ class FrameDecoder:
             else:
                 payload = bytes(self._buf[FRAME_HEADER.size : need])
                 off = 0
-                if version == FRAME_VERSION_SEGMENTS:
+                active_agents = None
+                timestep = None
+                if version in (FRAME_VERSION_SEGMENTS_AGENTS, FRAME_VERSION_SEGMENTS):
                     active_agents = struct.unpack_from("<I", payload, off)[0]
                     off += AGENT_HEADER_BYTES
-                else:
-                    active_agents = None
+                if version == FRAME_VERSION_SEGMENTS:
+                    timestep = struct.unpack_from("<f", payload, off)[0]
+                    off += TIMESTEP_BYTES
                 edge_ids = np.frombuffer(payload, "<u4", count, off)
                 off += 4 * count
                 speeds = np.frombuffer(payload, "<f4", count, off)
@@ -160,6 +174,8 @@ class FrameDecoder:
                 }
                 if active_agents is not None:
                     frame["active_agents"] = active_agents
+                if timestep is not None:
+                    frame["timestep"] = timestep
                 frames.append(frame)
             del self._buf[:need]
         return frames

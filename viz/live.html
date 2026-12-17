@@ -40,6 +40,8 @@
         <div class="row"><span>Frames</span><span class="v" id="n-frames">0</span></div>
         <div class="row"><span>Active agents</span><span class="v" id="n-agents">0</span></div>
         <div class="row"><span>Occupied segments</span><span class="v" id="n-vehicles">0</span></div>
+        <div class="row"><span>Speed vs real time</span><span class="v" id="realtime-factor">--</span></div>
+        <div class="row"><span>Timestep</span><span class="v" id="timestep">--</span></div>
         <div class="row"><span>Render cap</span><span class="v" id="fps-cap">30 FPS</span></div>
         <div id="time-display">
             <div class="clock" id="clock">--:--</div>
@@ -57,9 +59,10 @@
     const {DeckGL, GeoJsonLayer, PathLayer} = deck;
 
     const FRAME_MAGIC = 0x5653504c;
-    const FRAME_VERSION = 3;
+    const FRAME_VERSION = 4;
     const FRAME_HEADER_BYTES = 24;
     const AGENT_HEADER_BYTES = 4;
+    const TIMESTEP_BYTES = 4;
     const SEGMENT_BYTES = 8;
 
     class FrameStreamDecoder {
@@ -94,7 +97,8 @@
                 need - FRAME_HEADER_BYTES
             );
             const activeAgents = view.getUint32(0, true);
-            let p = AGENT_HEADER_BYTES;
+            const timestep = view.getFloat32(AGENT_HEADER_BYTES, true);
+            let p = AGENT_HEADER_BYTES + TIMESTEP_BYTES;
             for (let i = 0; i < count; i++) {
                 edgeIds[i] = view.getUint32(p, true);
                 p += 4;
@@ -103,7 +107,7 @@
                 speeds[i] = view.getFloat32(p, true);
                 p += 4;
             }
-            return {t, count, activeAgents, edgeIds, speeds};
+            return {t, count, activeAgents, timestep, edgeIds, speeds};
         }
 
         feed(chunk) {
@@ -125,7 +129,8 @@
                 if (
                     magic !== FRAME_MAGIC ||
                     version !== FRAME_VERSION ||
-                    payloadBytes !== AGENT_HEADER_BYTES + count * SEGMENT_BYTES
+                    payloadBytes !== AGENT_HEADER_BYTES + TIMESTEP_BYTES +
+                        count * SEGMENT_BYTES
                 ) {
                     this.start += 1;
                     continue;
@@ -165,15 +170,33 @@
     let occupiedSegments = [];
     let simT = null;
     let activeAgents = 0;
+    let simulationTimestep = 0;
     let frameCount = 0;
     let pendingFrame = null;
     let renderScheduled = false;
     let lastRenderTs = -Infinity;
+    let lastFrameWallMs = null;
+    let lastFrameSimS = null;
+    let realtimeEma = null;
 
     function formatTime(seconds) {
         const h = Math.floor(seconds / 3600);
         const m = Math.floor((seconds % 3600) / 60);
         return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
+    }
+
+    function formatRealtimeFactor(ratio) {
+        if (!Number.isFinite(ratio) || ratio <= 0) return '--';
+        if (ratio >= 1) {
+            const value = ratio >= 100 ? Math.round(ratio).toLocaleString() : ratio.toFixed(2);
+            return `${value}× faster`;
+        }
+        return `${(1 / ratio).toFixed(2)}× slower`;
+    }
+
+    function formatTimestep(seconds) {
+        if (!Number.isFinite(seconds) || seconds <= 0) return '--';
+        return `${parseFloat(seconds.toFixed(4))} s`;
     }
 
     function speedColor(ratio) {
@@ -192,8 +215,25 @@
     }
 
     function onFrame(frame) {
+        const wallNow = performance.now();
+        if (lastFrameSimS !== null && frame.t > lastFrameSimS) {
+            const wallDt = (wallNow - lastFrameWallMs) / 1000;
+            const simDt = frame.t - lastFrameSimS;
+            if (wallDt > 0) {
+                const ratio = simDt / wallDt;
+                if (realtimeEma === null) {
+                    realtimeEma = ratio;
+                } else {
+                    const alpha = 1 - Math.exp(-wallDt);
+                    realtimeEma = alpha * ratio + (1 - alpha) * realtimeEma;
+                }
+            }
+        }
+        lastFrameWallMs = wallNow;
+        lastFrameSimS = frame.t;
         simT = frame.t;
         activeAgents = frame.activeAgents;
+        simulationTimestep = frame.timestep;
         frameCount++;
         const segments = new Array(frame.count);
         let n = 0;
@@ -219,6 +259,10 @@
             activeAgents.toLocaleString();
         document.getElementById('n-vehicles').textContent =
             occupiedSegments.length.toLocaleString();
+        document.getElementById('realtime-factor').textContent =
+            formatRealtimeFactor(realtimeEma);
+        document.getElementById('timestep').textContent =
+            formatTimestep(simulationTimestep);
 
         deckgl.setProps({
             layers: [

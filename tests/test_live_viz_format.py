@@ -28,14 +28,14 @@ GOLDEN_FRAME = bytes.fromhex(
 )
 GOLDEN_EMPTY = bytes.fromhex("4c50535601000000000000000099d1400000000000000000")
 # Golden segment frame shared with tests/test_live_viz.cpp: two occupied
-# segments at t=18010.0 (ids 100/200, average speeds 8.0/12.5 m/s) and five
-# active agents.
+# segments at t=18010.0 (ids 100/200, average speeds 8.0/12.5 m/s), five active
+# agents, and a 0.5 s simulation timestep.
 GOLDEN_SEGMENT_FRAME = bytes.fromhex(
-    "4c50535603000000000000008096d14002000000140000000500000064000000"
-    "c80000000000004100004841"
+    "4c50535604000000000000008096d1400200000018000000050000000000003f"
+    "64000000c80000000000004100004841"
 )
 GOLDEN_SEGMENT_EMPTY = bytes.fromhex(
-    "4c50535603000000000000000099d140000000000400000000000000"
+    "4c50535604000000000000000099d1400000000008000000000000000000003f"
 )
 
 
@@ -56,7 +56,7 @@ def encode_frame(t, ids, lons, lats, speeds):
     return header + payload
 
 
-def encode_segment_frame(t, edge_ids, speeds, active_agents):
+def encode_segment_frame(t, edge_ids, speeds, active_agents, timestep):
     count = len(edge_ids)
     assert len(speeds) == count
     header = FRAME_HEADER.pack(
@@ -64,9 +64,9 @@ def encode_segment_frame(t, edge_ids, speeds, active_agents):
         FRAME_VERSION_SEGMENTS,
         t,
         count,
-        4 + count * SEGMENT_BYTES,
+        8 + count * SEGMENT_BYTES,
     )
-    payload = struct.pack("<I", active_agents)
+    payload = struct.pack("<If", active_agents, timestep)
     if count > 0:
         payload += struct.pack(f"<{count}I", *edge_ids)
         payload += struct.pack(f"<{count}f", *speeds)
@@ -75,8 +75,8 @@ def encode_segment_frame(t, edge_ids, speeds, active_agents):
 
 def test_header_constants():
     assert FRAME_MAGIC == b"LPSV"
-    assert FRAME_VERSION == 3
-    assert FRAME_VERSION_SEGMENTS == 3
+    assert FRAME_VERSION == 4
+    assert FRAME_VERSION_SEGMENTS == 4
     assert FRAME_VERSION_VEHICLES == 1
     assert FRAME_HEADER.size == 24
     assert VEHICLE_BYTES == 24
@@ -226,10 +226,10 @@ def test_roundtrip_counts(count):
 
 def test_encode_segment_matches_golden_frame():
     assert (
-        encode_segment_frame(18010.0, [100, 200], [8.0, 12.5], 5)
+        encode_segment_frame(18010.0, [100, 200], [8.0, 12.5], 5, 0.5)
         == GOLDEN_SEGMENT_FRAME
     )
-    assert encode_segment_frame(18020.0, [], [], 0) == GOLDEN_SEGMENT_EMPTY
+    assert encode_segment_frame(18020.0, [], [], 0, 0.5) == GOLDEN_SEGMENT_EMPTY
 
 
 def test_decode_segment_golden_frame():
@@ -238,6 +238,7 @@ def test_decode_segment_golden_frame():
         {
             "t": 18010.0,
             "active_agents": 5,
+            "timestep": 0.5,
             "segments": [(100, 8.0), (200, 12.5)],
         }
     ]
@@ -245,7 +246,7 @@ def test_decode_segment_golden_frame():
 
 def test_decode_segment_empty_frame():
     assert FrameDecoder().feed(GOLDEN_SEGMENT_EMPTY) == [
-        {"t": 18020.0, "active_agents": 0, "segments": []}
+        {"t": 18020.0, "active_agents": 0, "timestep": 0.5, "segments": []}
     ]
 
 
@@ -257,6 +258,7 @@ def test_segment_roundtrip_and_stream_boundaries():
         assert [f["t"] for f in frames] == [18010.0, 18020.0, 18010.0]
         assert frames[0]["segments"] == frames[2]["segments"]
         assert frames[0]["active_agents"] == frames[2]["active_agents"]
+        assert frames[0]["timestep"] == frames[2]["timestep"]
 
 
 def test_raw_scanner_accepts_segment_frames():

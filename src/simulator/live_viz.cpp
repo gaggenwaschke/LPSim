@@ -105,20 +105,22 @@ void LiveVizWriter::writeFrame(
   }
 
   const uint32_t activeAgents = static_cast<uint32_t>(vehicles.size());
-  const uint32_t payloadBytes = 4 + count * (4 + 4);
+  const uint32_t payloadBytes = 8 + count * (4 + 4);
   const size_t headerBytes = 4 + 4 + 8 + 4 + 4;
 
   buf_.resize(headerBytes + payloadBytes);
   char* p = buf_.data();
   const uint32_t magic = 0x5653504C;  // 'LPSV' little-endian
-  const uint32_t version = 3;
+  const uint32_t version = 4;
   const double t64 = static_cast<double>(simTime);
+  const float timeStepS = timeStepS_;
   std::memcpy(p, &magic, 4); p += 4;
   std::memcpy(p, &version, 4); p += 4;
   std::memcpy(p, &t64, 8); p += 8;
   std::memcpy(p, &count, 4); p += 4;
   std::memcpy(p, &payloadBytes, 4); p += 4;
   std::memcpy(p, &activeAgents, 4); p += 4;
+  std::memcpy(p, &timeStepS, 4); p += 4;
   if (count > 0) {
     std::memcpy(p, segmentIds_.data(), segmentIds_.size() * 4);
     p += segmentIds_.size() * 4;

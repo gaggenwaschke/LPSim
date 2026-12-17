@@ -102,8 +102,10 @@ with no active vehicles are omitted from each frame and stay at the free-flow
 green color. `--max-fps` caps stream
 updates (`0` = unlimited); the page coalesces incoming frames and caps deck.gl
 rendering at 30 FPS by default. Override the browser cap with `?maxFps=15` (or
-`?maxFps=0` for unlimited). The version 3 frame format is documented in
-`viz/frame_format.py`.
+`?maxFps=0` for unlimited). The panel also shows active agents, occupied
+segments, an exponential moving average of simulation speed relative to
+real time, and the simulation timestep. The version 4 frame format is
+documented in `viz/frame_format.py`.
 
 ## Development and Tests
 

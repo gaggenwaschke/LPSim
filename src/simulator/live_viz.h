@@ -41,6 +41,7 @@ class LiveVizWriter {
                   const std::map<uint, std::shared_ptr<abm::Graph::Edge>>&
                       laneMapNumToEdgeDescSP);
 
+  void setTimeStep(float timeStepS) { timeStepS_ = timeStepS; }
   void close();
   bool isOpen() const { return out_.is_open(); }
 
@@ -63,6 +64,7 @@ class LiveVizWriter {
   std::vector<uint32_t> segmentIds_;
   std::vector<float> segmentSpeeds_;
   std::vector<char> buf_;
+  float timeStepS_ = 0.0f;
 };
 
 }  // namespace LC
