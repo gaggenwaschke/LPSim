@@ -18,6 +18,7 @@ import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from frame_format import RawFrameScanner
 from server import load_network_geojson
@@ -59,9 +60,7 @@ class FrameBroker:
             if size > self.offset:
                 with open(self.path, "rb") as f:
                     f.seek(self.offset)
-                    chunk = f.read(
-                        min(size - self.offset, self.READ_CHUNK_BYTES)
-                    )
+                    chunk = f.read(min(size - self.offset, self.READ_CHUNK_BYTES))
                     self.offset = f.tell()
                 for t, frame in scanner.feed(chunk):
                     with self.cond:
@@ -120,17 +119,18 @@ class LiveHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/":
+        path = urlsplit(self.path).path
+        if path == "/":
             return self._send_file("live.html", "text/html")
-        if self.path == "/api/network":
+        if path == "/api/network":
             return self._send_json(self.network_geojson)
-        if self.path == "/api/frame":
+        if path == "/api/frame":
             with self.broker.cond:
                 frame = self.broker.latest_frame
             if frame is None:
                 return self._send_json({"error": "no frames yet"}, status=404)
             return self._send_binary(frame)
-        if self.path == "/api/status":
+        if path == "/api/status":
             with self.broker.cond:
                 status = {
                     "frames": self.broker.frame_count,
@@ -138,7 +138,7 @@ class LiveHandler(SimpleHTTPRequestHandler):
                     "file": self.broker.path,
                 }
             return self._send_json(status)
-        if self.path == "/api/stream":
+        if path == "/api/stream":
             return self._binary_stream()
         return super().do_GET()
 
