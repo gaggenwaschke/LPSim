@@ -69,6 +69,7 @@ struct DecodedFrame {
   double t = 0.0;
   uint32_t count = 0;
   uint32_t payloadBytes = 0;
+  uint32_t activeAgents = 0;
   std::vector<uint32_t> ids;
   std::vector<float> speeds;
 };
@@ -82,6 +83,7 @@ DecodedFrame decodeFrame(const std::vector<uint8_t>& bytes, size_t offset) {
   std::memcpy(&f.t, p, 8); p += 8;
   std::memcpy(&f.count, p, 4); p += 4;
   std::memcpy(&f.payloadBytes, p, 4); p += 4;
+  std::memcpy(&f.activeAgents, p, 4); p += 4;
   f.ids.resize(f.count);
   f.speeds.resize(f.count);
   if (f.count > 0) {
@@ -166,18 +168,19 @@ int main() {
 
   // Wire compatibility: identical golden bytes are decoded in the Python test.
   const std::vector<uint8_t> golden = fromHex(
-      "4c50535602000000000000008096d140020000001000000064000000c8000000"
-      "0000004100004841");
-  CHECK(bytes.size() == 40 + 24 + 32);
+      "4c50535603000000000000008096d14002000000140000000500000064000000"
+      "c80000000000004100004841");
+  CHECK(bytes.size() == 44 + 28 + 36);
   if (bytes.size() >= golden.size()) {
     CHECK(std::equal(golden.begin(), golden.end(), bytes.begin()));
   }
 
   const DecodedFrame f1 = decodeFrame(bytes, 0);
-  CHECK(f1.version == 2);
+  CHECK(f1.version == 3);
   CHECK(f1.t == 18010.0);
   CHECK(f1.count == 2);
-  CHECK(f1.payloadBytes == 16);
+  CHECK(f1.payloadBytes == 20);
+  CHECK(f1.activeAgents == 5);
   if (f1.count == 2) {
     CHECK(f1.ids[0] == 100);
     CHECK(f1.ids[1] == 200);
@@ -185,17 +188,19 @@ int main() {
     CHECK(f1.speeds[1] == 12.5f);
   }
 
-  const DecodedFrame f2 = decodeFrame(bytes, 40);
-  CHECK(f2.version == 2);
+  const DecodedFrame f2 = decodeFrame(bytes, 44);
+  CHECK(f2.version == 3);
   CHECK(f2.t == 18020.0);
   CHECK(f2.count == 0);
-  CHECK(f2.payloadBytes == 0);
+  CHECK(f2.payloadBytes == 4);
+  CHECK(f2.activeAgents == 0);
 
-  const DecodedFrame f3 = decodeFrame(bytes, 64);
-  CHECK(f3.version == 2);
+  const DecodedFrame f3 = decodeFrame(bytes, 72);
+  CHECK(f3.version == 3);
   CHECK(f3.t == 18030.0);
   CHECK(f3.count == 1);
-  CHECK(f3.payloadBytes == 8);
+  CHECK(f3.payloadBytes == 12);
+  CHECK(f3.activeAgents == 1);
   if (f3.count == 1) {
     CHECK(f3.ids[0] == 101);
     CHECK(f3.speeds[0] == 1.0f);

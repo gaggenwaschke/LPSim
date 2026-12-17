@@ -38,6 +38,7 @@
         <div class="sub">Real-time GPU segment speeds</div>
         <div class="row"><span>Status</span><span class="v" id="status">connecting</span></div>
         <div class="row"><span>Frames</span><span class="v" id="n-frames">0</span></div>
+        <div class="row"><span>Active agents</span><span class="v" id="n-agents">0</span></div>
         <div class="row"><span>Occupied segments</span><span class="v" id="n-vehicles">0</span></div>
         <div class="row"><span>Render cap</span><span class="v" id="fps-cap">30 FPS</span></div>
         <div id="time-display">
@@ -56,8 +57,9 @@
     const {DeckGL, GeoJsonLayer, PathLayer} = deck;
 
     const FRAME_MAGIC = 0x5653504c;
-    const FRAME_VERSION = 2;
+    const FRAME_VERSION = 3;
     const FRAME_HEADER_BYTES = 24;
+    const AGENT_HEADER_BYTES = 4;
     const SEGMENT_BYTES = 8;
 
     class FrameStreamDecoder {
@@ -91,7 +93,8 @@
                 this.buf.byteOffset + offset + FRAME_HEADER_BYTES,
                 need - FRAME_HEADER_BYTES
             );
-            let p = 0;
+            const activeAgents = view.getUint32(0, true);
+            let p = AGENT_HEADER_BYTES;
             for (let i = 0; i < count; i++) {
                 edgeIds[i] = view.getUint32(p, true);
                 p += 4;
@@ -100,7 +103,7 @@
                 speeds[i] = view.getFloat32(p, true);
                 p += 4;
             }
-            return {t, count, edgeIds, speeds};
+            return {t, count, activeAgents, edgeIds, speeds};
         }
 
         feed(chunk) {
@@ -122,7 +125,7 @@
                 if (
                     magic !== FRAME_MAGIC ||
                     version !== FRAME_VERSION ||
-                    payloadBytes !== count * SEGMENT_BYTES
+                    payloadBytes !== AGENT_HEADER_BYTES + count * SEGMENT_BYTES
                 ) {
                     this.start += 1;
                     continue;
@@ -161,6 +164,7 @@
     let edgeGeometry = new Map(); // uniqueid -> GeoJSON coordinates
     let occupiedSegments = [];
     let simT = null;
+    let activeAgents = 0;
     let frameCount = 0;
     let pendingFrame = null;
     let renderScheduled = false;
@@ -189,6 +193,7 @@
 
     function onFrame(frame) {
         simT = frame.t;
+        activeAgents = frame.activeAgents;
         frameCount++;
         const segments = new Array(frame.count);
         let n = 0;
@@ -210,6 +215,8 @@
             simT === null ? '--:--' : formatTime(simT);
         document.getElementById('n-frames').textContent =
             frameCount.toLocaleString();
+        document.getElementById('n-agents').textContent =
+            activeAgents.toLocaleString();
         document.getElementById('n-vehicles').textContent =
             occupiedSegments.length.toLocaleString();
 

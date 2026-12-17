@@ -271,6 +271,8 @@ def test_live_viz_emits_only_known_occupied_segments(tmp_path: Path) -> None:
 
     frames = FrameDecoder().feed((tmp_path / "live_frames.lpf").read_bytes())
     assert frames
+    assert all("active_agents" in frame for frame in frames)
+    assert any(frame["active_agents"] > 0 for frame in frames)
     assert [frame["t"] for frame in frames] == sorted(frame["t"] for frame in frames)
     occupied_ids = {
         edge_id for frame in frames for edge_id, _ in frame.get("segments", [])
