@@ -328,6 +328,85 @@ def test_traffic_signal_waits_on_red_and_proceeds_on_green(tmp_path: Path) -> No
     )
 
 
+def test_idm_free_flow_accelerates_toward_speed_limit(tmp_path: Path) -> None:
+    from frame_format import FrameDecoder
+
+    nodes = [(0, -122.40, 37.70), (1, -122.39, 37.70)]
+    edges = [(100, 0, 1, 1000.0, 1, 20.0)]
+    speed_limit_mps = 20.0 * 0.44704
+    _write_scenario(
+        tmp_path,
+        nodes,
+        edges,
+        [(18000.0, 0, 1)],
+        end_hour=5.1,
+        live_viz=True,
+        live_viz_interval_s=0.5,
+    )
+
+    _run_simulation(tmp_path)
+
+    people = _read_rows(tmp_path / "0_people5to5.csv")
+    assert len(people) == 1
+    assert int(people[0]["active"]) == 2
+    assert float(people[0]["distance"]) == pytest.approx(1000.0)
+
+    frames = FrameDecoder().feed((tmp_path / "live_frames.lpf").read_bytes())
+    edge_speeds = [
+        dict(frame["segments"])[100]
+        for frame in frames
+        if 100 in dict(frame["segments"])
+    ]
+    assert len(edge_speeds) > 20
+    assert edge_speeds[0] < 1.0
+    assert max(edge_speeds) == pytest.approx(speed_limit_mps, rel=0.03)
+    assert all(speed <= speed_limit_mps + 0.05 for speed in edge_speeds)
+    assert all(
+        later >= earlier - 0.01
+        for earlier, later in zip(edge_speeds, edge_speeds[1:], strict=False)
+    )
+
+
+def test_idm_follower_is_delayed_by_stopped_leader(tmp_path: Path) -> None:
+    nodes, edges = _signalized_cross_network()
+    solo_root = tmp_path / "solo"
+    pair_root = tmp_path / "pair"
+    _write_scenario(
+        solo_root,
+        nodes,
+        edges,
+        [(18005.0, 0, 2)],
+        end_hour=5.05,
+    )
+    _write_scenario(
+        pair_root,
+        nodes,
+        edges,
+        [(18000.0, 0, 2), (18005.0, 0, 2)],
+        end_hour=5.05,
+    )
+
+    _run_simulation(solo_root)
+    _run_simulation(pair_root)
+
+    solo = _read_rows(solo_root / "0_people5to5.csv")[0]
+    pair = _read_rows(pair_root / "0_people5to5.csv")
+    assert len(pair) == 2
+    assert all(int(person["active"]) == 2 for person in pair)
+
+    leader = pair[0]
+    follower = pair[1]
+    assert float(leader["time_departure"]) == 18000.0
+    assert float(follower["time_departure"]) == 18005.0
+    assert float(leader["last_time_simulated"]) < float(
+        follower["last_time_simulated"]
+    )
+    assert float(follower["last_time_simulated"]) > float(
+        solo["last_time_simulated"]
+    )
+    assert float(follower["avg_v(mph)"]) < float(solo["avg_v(mph)"])
+
+
 def test_fractional_simulation_window_does_not_run_past_end(tmp_path: Path) -> None:
     nodes = [(0, -122.40, 37.70), (1, -122.39, 37.70)]
     edges = [(100, 0, 1, 1000.0, 1, 30.0)]
