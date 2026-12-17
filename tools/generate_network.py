@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
 
+from tqdm import tqdm
+
 KPH_PER_MPH = 1.609344
 MPS_PER_MPH = 0.44704
 NUMBER_PATTERN = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)")
@@ -286,7 +288,12 @@ def _load_graphml(path: Path) -> Any:
 
     nx = _require_networkx()
     try:
-        graph = nx.read_graphml(path, node_type=int, force_multigraph=True)
+        with tqdm(
+            total=0,
+            desc="Reading GraphML",
+            bar_format="{desc}: {elapsed} elapsed",
+        ):
+            graph = nx.read_graphml(path, node_type=int, force_multigraph=True)
     except (OSError, ValueError, nx.NetworkXError) as error:
         raise ValueError(f"Unable to read GraphML file {path}: {error}") from error
     return nx.MultiDiGraph(graph)
@@ -317,7 +324,12 @@ def _download_graph(
 
 def _remove_unusable_edges(graph: Any) -> int:
     unusable: list[tuple[Any, Any, Any]] = []
-    for source, target, key, data in graph.edges(keys=True, data=True):
+    for source, target, key, data in tqdm(
+        graph.edges(keys=True, data=True),
+        total=graph.number_of_edges(),
+        desc="Checking edges",
+        unit="edge",
+    ):
         length = _first_positive_number(data.get("length"))
         if source == target or length is None:
             unusable.append((source, target, key))
@@ -348,13 +360,19 @@ def _select_component(graph: Any, connectivity: str) -> Any:
         raise ValueError(f"unsupported connectivity mode: {connectivity}")
 
     largest = max(
-        components, key=lambda component: (len(component), -min(map(int, component)))
+        tqdm(components, desc="Selecting largest component", unit="component"),
+        key=lambda component: (len(component), -min(map(int, component))),
     )
     return graph.subgraph(largest).copy()
 
 
 def _validate_node_coordinates(graph: Any) -> None:
-    for osmid, data in graph.nodes(data=True):
+    for osmid, data in tqdm(
+        graph.nodes(data=True),
+        total=graph.number_of_nodes(),
+        desc="Validating nodes",
+        unit="node",
+    ):
         try:
             x = float(data["x"])
             y = float(data["y"])
@@ -373,7 +391,12 @@ def _normalized_edges(
 ) -> list[NormalizedEdge]:
     selected: dict[tuple[int, int], NormalizedEdge] = {}
 
-    for source, target, key, data in graph.edges(keys=True, data=True):
+    for source, target, key, data in tqdm(
+        graph.edges(keys=True, data=True),
+        total=graph.number_of_edges(),
+        desc="Normalizing edges",
+        unit="edge",
+    ):
         edge = NormalizedEdge(
             osmid_u=int(source),
             osmid_v=int(target),
@@ -437,7 +460,7 @@ def _write_network(
     with nodes_path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=NODE_COLUMNS, lineterminator="\n")
         writer.writeheader()
-        for osmid in osmids:
+        for osmid in tqdm(osmids, desc="Writing nodes", unit="node", total=len(osmids)):
             data = node_data[osmid]
             writer.writerow(
                 {
@@ -461,7 +484,12 @@ def _write_network(
     with edges_path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=EDGE_COLUMNS, lineterminator="\n")
         writer.writeheader()
-        for unique_id, edge in enumerate(ordered_edges):
+        for unique_id, edge in tqdm(
+            enumerate(ordered_edges),
+            desc="Writing edges",
+            unit="edge",
+            total=len(ordered_edges),
+        ):
             writer.writerow(
                 {
                     "uniqueid": unique_id,
@@ -487,7 +515,9 @@ def _write_network(
                 stream, fieldnames=GEOMETRY_COLUMNS, lineterminator="\n"
             )
             writer.writeheader()
-            for unique_id, shape in shapes:
+            for unique_id, shape in tqdm(
+                shapes, desc="Writing geometry", unit="edge", total=len(shapes)
+            ):
                 for seq, (lon, lat) in enumerate(shape):
                     writer.writerow(
                         {
@@ -590,7 +620,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.graphml is not None:
             graph = _load_graphml(args.graphml)
         else:
-            graph = _download_graph(args.place, args.bbox, args.network_type)
+            with tqdm(
+                total=0,
+                desc="Downloading OSM graph",
+                bar_format="{desc}: {elapsed} elapsed",
+            ):
+                graph = _download_graph(args.place, args.bbox, args.network_type)
         generate_network(
             graph,
             output=args.output,

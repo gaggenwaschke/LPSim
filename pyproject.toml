@@ -24,6 +24,7 @@ classifiers = [
 dependencies = [
     "numpy>=1.26",
     "gymnasium>=1.0",
+    "tqdm>=4.66",
 ]
 
 [project.optional-dependencies]
