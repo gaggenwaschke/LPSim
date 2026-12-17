@@ -33,6 +33,8 @@ def _write_scenario(
     live_viz_interval_s: float = 5.0,
     num_gpus: int = 1,
     partitions: list[int] | None = None,
+    node_highway: dict[int, str] | None = None,
+    edge_highway: dict[tuple[int, int], str] | None = None,
 ) -> Path:
     network = root / "data" / "networks" / "correctness"
     network.mkdir(parents=True)
@@ -41,15 +43,29 @@ def _write_scenario(
         writer = csv.writer(stream)
         writer.writerow(["osmid", "x", "y", "ref", "highway", "index"])
         for node_id, x, y in nodes:
-            writer.writerow([node_id, x, y, "", "", node_id])
+            highway = (node_highway or {}).get(node_id, "")
+            writer.writerow([node_id, x, y, "", highway, node_id])
 
     with (network / "edges.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
         writer.writerow(
-            ["uniqueid", "osmid_u", "osmid_v", "length", "lanes", "speed_mph", "u", "v"]
+            [
+                "uniqueid",
+                "osmid_u",
+                "osmid_v",
+                "length",
+                "lanes",
+                "speed_mph",
+                "highway",
+                "u",
+                "v",
+            ]
         )
         for edge_id, u, v, length, lanes, speed_mph in edges:
-            writer.writerow([edge_id, u, v, length, lanes, speed_mph, u, v])
+            highway = (edge_highway or {}).get((u, v), "")
+            writer.writerow(
+                [edge_id, u, v, length, lanes, speed_mph, highway, u, v]
+            )
 
     with (network / "od_demand.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
@@ -294,6 +310,7 @@ def test_traffic_signal_waits_on_red_and_proceeds_on_green(tmp_path: Path) -> No
         end_hour=5.05,
         live_viz=True,
         live_viz_interval_s=0.5,
+        node_highway={1: "traffic_signals"},
     )
 
     _run_simulation(tmp_path)
@@ -326,6 +343,115 @@ def test_traffic_signal_waits_on_red_and_proceeds_on_green(tmp_path: Path) -> No
     )
     assert any(
         103 in dict(frame["segments"]) for frame in frames if frame["t"] < 18020.0
+    )
+
+
+def test_stop_sign_delays_vehicle_compared_to_unsignalized_junction(
+    tmp_path: Path,
+) -> None:
+    nodes, edges = _signalized_cross_network()
+    free_root = tmp_path / "free"
+    stop_root = tmp_path / "stop"
+    _write_scenario(
+        free_root,
+        nodes,
+        edges,
+        [(18000.0, 0, 2)],
+        end_hour=5.05,
+    )
+    _write_scenario(
+        stop_root,
+        nodes,
+        edges,
+        [(18000.0, 0, 2)],
+        end_hour=5.05,
+        node_highway={1: "stop"},
+    )
+
+    _run_simulation(free_root)
+    _run_simulation(stop_root)
+
+    free = _read_rows(free_root / "0_people5to5.csv")[0]
+    stopped = _read_rows(stop_root / "0_people5to5.csv")[0]
+    assert int(free["active"]) == 2
+    assert int(stopped["active"]) == 2
+    assert float(stopped["last_time_simulated"]) > (
+        float(free["last_time_simulated"]) + 1.0
+    )
+
+
+def test_unsignalized_junction_yields_to_higher_priority_road(
+    tmp_path: Path,
+) -> None:
+    nodes, edges = _signalized_cross_network()
+    _write_scenario(
+        tmp_path,
+        nodes,
+        edges,
+        [(18000.0, 0, 2), (18000.0, 3, 4)],
+        end_hour=5.05,
+        edge_highway={
+            (0, 1): "primary",
+            (1, 2): "primary",
+            (3, 1): "residential",
+            (1, 4): "residential",
+        },
+    )
+
+    _run_simulation(tmp_path)
+
+    people = _read_rows(tmp_path / "0_people5to5.csv")
+    assert len(people) == 2
+    assert all(int(person["active"]) == 2 for person in people)
+    primary = people[0]
+    residential = people[1]
+    assert float(primary["last_time_simulated"]) < float(
+        residential["last_time_simulated"]
+    )
+
+
+def test_cpu_gpu_parity_stop_and_priority_control(tmp_path: Path) -> None:
+    nodes, edges = _signalized_cross_network()
+    stop_cpu, stop_gpu, stop_cpu_routes, stop_gpu_routes = _run_cpu_gpu_scenario(
+        tmp_path,
+        "stop_control",
+        nodes,
+        edges,
+        [(18000.0, 0, 2)],
+        node_highway={1: "stop"},
+    )
+    assert stop_cpu_routes == stop_gpu_routes
+    assert len(stop_cpu) == len(stop_gpu) == 1
+    for cpu, gpu in zip(stop_cpu, stop_gpu, strict=True):
+        assert cpu["p"] == gpu["p"]
+        assert int(cpu["active"]) == int(gpu["active"]) == 2
+        assert float(cpu["distance"]) == pytest.approx(float(gpu["distance"]), abs=0.01)
+    priority_cpu, priority_gpu, priority_cpu_routes, priority_gpu_routes = (
+        _run_cpu_gpu_scenario(
+            tmp_path,
+            "priority_control",
+            nodes,
+            edges,
+            [(18000.0, 0, 2), (18000.0, 3, 4)],
+            edge_highway={
+                (0, 1): "primary",
+                (1, 2): "primary",
+                (3, 1): "residential",
+                (1, 4): "residential",
+            },
+        )
+    )
+    assert priority_cpu_routes == priority_gpu_routes
+    assert len(priority_cpu) == len(priority_gpu) == 2
+    for cpu, gpu in zip(priority_cpu, priority_gpu, strict=True):
+        assert cpu["p"] == gpu["p"]
+        assert int(cpu["active"]) == int(gpu["active"]) == 2
+        assert float(cpu["distance"]) == pytest.approx(float(gpu["distance"]), abs=0.01)
+    assert float(priority_cpu[0]["last_time_simulated"]) < float(
+        priority_cpu[1]["last_time_simulated"]
+    )
+    assert float(priority_gpu[0]["last_time_simulated"]) < float(
+        priority_gpu[1]["last_time_simulated"]
     )
 
 
@@ -378,6 +504,7 @@ def test_idm_follower_is_delayed_by_stopped_leader(tmp_path: Path) -> None:
         edges,
         [(18005.0, 0, 2)],
         end_hour=5.05,
+        node_highway={1: "traffic_signals"},
     )
     _write_scenario(
         pair_root,
@@ -385,6 +512,7 @@ def test_idm_follower_is_delayed_by_stopped_leader(tmp_path: Path) -> None:
         edges,
         [(18000.0, 0, 2), (18005.0, 0, 2)],
         end_hour=5.05,
+        node_highway={1: "traffic_signals"},
     )
 
     _run_simulation(solo_root)
@@ -432,6 +560,7 @@ def test_lane_change_overtakes_only_when_adjacent_lane_is_clear(
         edges,
         [(18000.0, 0, 2), (18006.5, 0, 2)],
         end_hour=5.05,
+        node_highway={1: "traffic_signals"},
     )
     _write_scenario(
         blocked_root,
@@ -439,6 +568,7 @@ def test_lane_change_overtakes_only_when_adjacent_lane_is_clear(
         edges,
         [(18000.0, 0, 2), (18006.0, 0, 2), (18006.5, 0, 2)],
         end_hour=5.05,
+        node_highway={1: "traffic_signals"},
     )
 
     _run_simulation(clear_root)
@@ -534,6 +664,8 @@ def _run_cpu_gpu_scenario(
     trips: list[tuple[float, int, int]],
     *,
     end_hour: float = 5.05,
+    node_highway: dict[int, str] | None = None,
+    edge_highway: dict[tuple[int, int], str] | None = None,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], list[str], list[str]]:
     cpu_root = tmp_path / f"{name}_cpu"
     gpu_root = tmp_path / f"{name}_gpu"
@@ -544,6 +676,8 @@ def _run_cpu_gpu_scenario(
         trips,
         end_hour=end_hour,
         use_cpu=True,
+        node_highway=node_highway,
+        edge_highway=edge_highway,
     )
     _write_scenario(
         gpu_root,
@@ -551,6 +685,8 @@ def _run_cpu_gpu_scenario(
         edges,
         trips,
         end_hour=end_hour,
+        node_highway=node_highway,
+        edge_highway=edge_highway,
     )
     _run_simulation(cpu_root)
     _run_simulation(gpu_root)
@@ -637,6 +773,7 @@ def test_cpu_gpu_parity_idm_free_flow_and_following(tmp_path: Path) -> None:
         signal_nodes,
         signal_edges,
         [(18000.0, 0, 2), (18005.0, 0, 2)],
+        node_highway={1: "traffic_signals"},
     )
     _assert_cpu_gpu_people_parity(pair_cpu, pair_gpu, pair_cpu_routes, pair_gpu_routes)
     for people in (pair_cpu, pair_gpu):
@@ -655,6 +792,7 @@ def test_cpu_gpu_parity_traffic_signal_wait_and_proceed(tmp_path: Path) -> None:
         nodes,
         edges,
         [(18000.0, 0, 2), (18000.0, 3, 4)],
+        node_highway={1: "traffic_signals"},
     )
     _assert_cpu_gpu_people_parity(cpu, gpu, cpu_routes, gpu_routes)
     for people in (cpu, gpu):
@@ -688,6 +826,7 @@ def test_cpu_gpu_parity_lane_change_clear_and_blocked(tmp_path: Path) -> None:
             nodes,
             edges,
             [(18000.0, 0, 2), (18006.5, 0, 2)],
+            node_highway={1: "traffic_signals"},
         )
     )
     _assert_cpu_gpu_people_parity(
@@ -706,6 +845,7 @@ def test_cpu_gpu_parity_lane_change_clear_and_blocked(tmp_path: Path) -> None:
             nodes,
             edges,
             [(18000.0, 0, 2), (18006.0, 0, 2), (18006.5, 0, 2)],
+            node_highway={1: "traffic_signals"},
         )
     )
     _assert_cpu_gpu_people_parity(

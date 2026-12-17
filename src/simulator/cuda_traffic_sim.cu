@@ -2330,70 +2330,176 @@ __global__ void kernel_trafficSimulation(
 }
 
 
+__device__ void setIntersectionApproachLightGPU(
+    LC::B18IntersectionData &inter,
+    int incomingIndex,
+    uchar state,
+    uchar *trafficLights) {
+  const int edgeSlot = inter.incomingEdgeIndex[incomingIndex];
+  const uint packed = inter.edge[edgeSlot];
+  const uint edgeBase = packed & kMaskLaneMap;
+  const uchar numLines = static_cast<uchar>(packed >> 24);
+  for (int lane = 0; lane < numLines; ++lane) {
+    if (state == 0xFF && inter.isVertiport) {
+      const bool padAvailable = inter.vertiportCurrentOccupancy <
+                                inter.vertiportPadCapacity;
+      trafficLights[edgeBase + lane] = padAvailable ? 0xFF : 0x00;
+      if (padAvailable) {
+        inter.vertiportCurrentOccupancy++;
+        inter.vertiportQueueLength =
+            max(static_cast<int>(inter.vertiportQueueLength) - 1, 0);
+      }
+    } else {
+      trafficLights[edgeBase + lane] = state;
+    }
+  }
+}
+
+__device__ void detectIntersectionApproachGPU(
+    const LC::B18IntersectionData &inter,
+    int incomingIndex,
+    const LC::B18EdgeData *edgesData,
+    const uchar *laneMap,
+    uint mapToReadShift,
+    bool &presence,
+    bool &stopped) {
+  presence = false;
+  stopped = false;
+  const uint packed = inter.edge[inter.incomingEdgeIndex[incomingIndex]];
+  const uint edgeBase = packed & kMaskLaneMap;
+  const uchar numLines = static_cast<uchar>(packed >> 24);
+  if (numLines == 0) return;
+  const int cells = static_cast<int>(ceilf(edgesData[edgeBase].length));
+  const int startCell = cells > kControlDetectDistanceM
+                        ? cells - kControlDetectDistanceM : 0;
+  for (int pos = startCell; pos < cells; ++pos) {
+    const int chunk = pos / kMaxMapWidthM;
+    const int within = pos % kMaxMapWidthM;
+    for (int lane = 0; lane < numLines; ++lane) {
+      const uint index = mapToReadShift + kMaxMapWidthM *
+          (edgeBase + chunk * static_cast<uint>(numLines) + lane) + within;
+      const uchar value = laneMap[index];
+      if (value != 0xFF) {
+        presence = true;
+        if (value == 0) stopped = true;
+      }
+    }
+  }
+}
+
 __global__ void kernel_intersectionOneSimulation(
       uint numIntersections,
       float currentTime,
       LC::B18IntersectionData *intersections,
-      uchar *trafficLights) {
-  // if(blockIdx.x>218)printf("blockIdx: %d",blockIdx.x);
+      uchar *trafficLights,
+      const LC::B18EdgeData *edgesData,
+      const uchar *laneMap,
+      uint mapToReadShift) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if(i<numIntersections){//CUDA check (inside margins)
-    // Vertiport capacity management: release pads after turnover time
-    if (intersections[i].isVertiport && intersections[i].vertiportCurrentOccupancy > 0) {
-      if (currentTime - intersections[i].vertiportLastDepartureTime >= intersections[i].vertiportTurnoverTimeSec) {
-        intersections[i].vertiportCurrentOccupancy--;
-        intersections[i].vertiportLastDepartureTime = currentTime;
-      }
-    }
+  if (i >= static_cast<int>(numIntersections)) return;
+  LC::B18IntersectionData &inter = intersections[i];
 
-    const float deltaEvent = kIntersectionEventSeconds;
-    if (currentTime > intersections[i].nextEvent && intersections[i].totalInOutEdges > 0) {
-
-      uint edgeOT = intersections[i].edge[intersections[i].state];
-      uchar numLinesO = edgeOT >> 24;
-      uint edgeONum = edgeOT & kMaskLaneMap; // 0xFFFFF;
-
-      // red old traffic lights
-      if ((edgeOT&kMaskInEdge) == kMaskInEdge) {  // Just do it if we were in in
-        for (int nL = 0; nL < numLinesO; nL++) {
-          trafficLights[edgeONum + nL] = 0x00; //red old traffic light
-        }
-      }
-
-      for (int iN = 0; iN <= intersections[i].totalInOutEdges + 1; iN++) { //to give a round
-        intersections[i].state = (intersections[i].state + 1) % intersections[i].totalInOutEdges;//next light
-
-        if ((intersections[i].edge[intersections[i].state] & kMaskInEdge) == kMaskInEdge) {  // 0x800000
-          // green new traffic lights
-          uint edgeIT = intersections[i].edge[intersections[i].state];
-          uint edgeINum = edgeIT & kMaskLaneMap; //  0xFFFFF; //get edgeI
-          uchar numLinesI = edgeIT >> 24;
-
-          for (int nL = 0; nL < numLinesI; nL++) {
-            if (intersections[i].isVertiport) {
-              // Vertiport: only green if pad capacity available
-              bool padAvailable = (intersections[i].vertiportCurrentOccupancy <
-                                   intersections[i].vertiportPadCapacity);
-              trafficLights[edgeINum + nL] = padAvailable ? 0xFF : 0x00;
-              if (padAvailable) {
-                intersections[i].vertiportCurrentOccupancy++;
-                intersections[i].vertiportQueueLength =
-                    max((int)intersections[i].vertiportQueueLength - 1, 0);
-              }
-            } else {
-              trafficLights[edgeINum + nL] = 0xFF;
-            }
-          }
-
-          break;
-        }
-      }//green new traffic light
-
-      intersections[i].nextEvent = currentTime + deltaEvent;
+  // Vertiport capacity management: release pads after turnover time
+  if (inter.isVertiport && inter.vertiportCurrentOccupancy > 0) {
+    if (currentTime - inter.vertiportLastDepartureTime >= inter.vertiportTurnoverTimeSec) {
+      inter.vertiportCurrentOccupancy--;
+      inter.vertiportLastDepartureTime = currentTime;
     }
   }
-   
- }//
+
+  if (inter.totalInOutEdges == 0 || inter.incomingCount == 0) return;
+  const int n = inter.incomingCount;
+
+  if (inter.controlType == kControlSignalized) {
+    if (currentTime > inter.nextEvent) {
+      for (int k = 0; k < n; ++k)
+        setIntersectionApproachLightGPU(inter, k, 0x00, trafficLights);
+      inter.state = static_cast<ushort>((inter.state + 1) % n);
+      setIntersectionApproachLightGPU(inter, inter.state, 0xFF, trafficLights);
+      inter.activeIncoming = static_cast<uchar>(inter.state);
+      inter.nextEvent = currentTime + kIntersectionEventSeconds;
+    }
+    return;
+  }
+
+  bool presence[kMaxIntersectionEdges];
+  bool stopped[kMaxIntersectionEdges];
+  for (int k = 0; k < kMaxIntersectionEdges; ++k) {
+    presence[k] = false;
+    stopped[k] = false;
+  }
+  for (int k = 0; k < n; ++k) {
+    detectIntersectionApproachGPU(inter, k, edgesData, laneMap,
+                                  mapToReadShift, presence[k], stopped[k]);
+  }
+
+  int chosen = -1;
+  const int active = inter.activeIncoming;
+  if (inter.controlType == kControlStop) {
+    if (active < n && presence[active]) {
+      chosen = active;
+    } else {
+      int minPriority = 255;
+      for (int k = 0; k < n; ++k) {
+        if (!presence[k] || !stopped[k]) continue;
+        const int p = inter.edgePriority[inter.incomingEdgeIndex[k]];
+        if (p < minPriority) minPriority = p;
+      }
+      for (int offset = 0; offset < n; ++offset) {
+        const int k = (inter.state + offset) % n;
+        if (presence[k] && stopped[k] &&
+            inter.edgePriority[inter.incomingEdgeIndex[k]] == minPriority) {
+          chosen = k;
+          break;
+        }
+      }
+      if (chosen >= 0)
+        inter.state = static_cast<ushort>((chosen + 1) % n);
+    }
+  } else {
+    int minPriority = 255;
+    int presentCount = 0;
+    for (int k = 0; k < n; ++k) {
+      if (!presence[k]) continue;
+      ++presentCount;
+      const int p = inter.edgePriority[inter.incomingEdgeIndex[k]];
+      if (p < minPriority) minPriority = p;
+    }
+    if (presentCount == 0) {
+      inter.activeIncoming = kNoActiveIncoming;
+      for (int k = 0; k < n; ++k)
+        setIntersectionApproachLightGPU(inter, k, 0xFF, trafficLights);
+      return;
+    }
+    if (active < n && presence[active] &&
+        inter.edgePriority[inter.incomingEdgeIndex[active]] == minPriority) {
+      chosen = active;
+    } else {
+      for (int offset = 0; offset < n; ++offset) {
+        const int k = (inter.state + offset) % n;
+        if (presence[k] &&
+            inter.edgePriority[inter.incomingEdgeIndex[k]] == minPriority) {
+          chosen = k;
+          break;
+        }
+      }
+      if (chosen >= 0)
+        inter.state = static_cast<ushort>((chosen + 1) % n);
+    }
+  }
+
+  if (chosen < 0) {
+    inter.activeIncoming = kNoActiveIncoming;
+    for (int k = 0; k < n; ++k)
+      setIntersectionApproachLightGPU(inter, k, 0x00, trafficLights);
+    return;
+  }
+  inter.activeIncoming = static_cast<uchar>(chosen);
+  for (int k = 0; k < n; ++k) {
+    setIntersectionApproachLightGPU(inter, k, k == chosen ? 0xFF : 0x00,
+                                    trafficLights);
+  }
+}
 
 // Kernel that executes on the CUDA device
 __global__ void kernel_sampleTraffic(
@@ -2610,7 +2716,8 @@ void b18SimulateTrafficCUDA(float currentTime,
       if (numIntersections_n[i] > 0) {
         kernel_intersectionOneSimulation<<<(numIntersections_n[i] + 511) / 512, 512,
                                             0, gpuStreams[i]>>>(
-            numIntersections_n[i], currentTime, intersections_d[i], trafficLights_d[i]);
+            numIntersections_n[i], currentTime, intersections_d[i], trafficLights_d[i],
+            edgesData_d[i], laneMap_d[i], mapToReadShift_n[i]);
         gpuErrchk(cudaPeekAtLastError());
       }
     }

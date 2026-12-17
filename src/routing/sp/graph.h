@@ -25,6 +25,7 @@
 #include "tsl/robin_map.h"
 
 #include "config.h"
+#include "lpsim/edge_data.h"
 
 namespace abm {
   struct EdgeProperties {
@@ -33,6 +34,8 @@ namespace abm {
     float max_speed_limit_mps; // meters per second
     abm::graph::weight_t weight;
     int edge_id = 0; // network uniqueid, used by live visualization
+    uint8_t priority = 5;
+    std::string highway;
   };
 
 //! \brief Graph class to store vertices and edge and compute shortest path
@@ -75,6 +78,7 @@ class Graph {
     }
     this->edge_ids_ = std::vector<tsl::robin_map<graph::vertex_t, graph::edge_id_t>>(maxVertexIndexFound+1);
     this->nodeIndex_to_osmid_ = std::vector<graph::vertex_t>(maxVertexIndexFound+1);
+    this->node_control_type_ = std::vector<uint8_t>(maxVertexIndexFound+1, kControlUnsignalized);
   }
 
   //! Return number of vertices
@@ -89,7 +93,9 @@ class Graph {
   //! \param[in] weight Weight of edge connecting vertex 1 and 2
   //! \param[in] edge_id ID of edge
   void add_edge(const graph::vertex_t vertex1, const graph::vertex_t vertex2, const float length, const float lanes,
-    const float max_speed_limit_mps, const graph::vertex_t edgeid);
+    const float max_speed_limit_mps,
+    const graph::vertex_t edgeid = std::numeric_limits<graph::vertex_t>::max(),
+    const std::string& highway = "");
   //! Update edge of a graph
   //! \param[in] vertex1 ID of vertex1
   //! \param[in] vertex2 ID of vertex2
@@ -175,6 +181,8 @@ class Graph {
   std::map<graph::vertex_t, QVector3D> vertices_data_;
   // nodeIndex to osmid
   std::vector<graph::vertex_t> nodeIndex_to_osmid_;
+  // nodeIndex to intersection control type
+  std::vector<uint8_t> node_control_type_;
   // Edges - vertices to edge pointer
   std::map<std::tuple<graph::vertex_t, graph::vertex_t>, std::shared_ptr<Edge>>
       edges_;

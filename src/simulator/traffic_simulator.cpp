@@ -498,7 +498,17 @@ void B18TrafficSimulator::simulateInGPU(const int ngpus, const int numOfPasses, 
 
     const bool hasAirEdges = std::any_of(edgesData.begin(), edgesData.end(),
         [](const B18EdgeData &edge) { return edge.maxSpeedMperSec < 0.0f; });
-    const bool skipIdleIntersectionUpdates = !hasAirEdges;
+    bool hasDynamicIntersections = false;
+    for (int gpu = 0; gpu < ngpus && !hasDynamicIntersections; ++gpu) {
+      for (const auto &inter : intersections_n[gpu]) {
+        if (inter.totalInOutEdges > 0 && inter.incomingCount > 0 &&
+            inter.controlType != kControlSignalized) {
+          hasDynamicIntersections = true;
+          break;
+        }
+      }
+    }
+    const bool skipIdleIntersectionUpdates = !hasAirEdges && !hasDynamicIntersections;
     float nextIntersectionEvent = 0.0f;
     if (skipIdleIntersectionUpdates) {
       std::cout << "Intersection event skipping enabled" << std::endl;
@@ -1876,129 +1886,151 @@ void simulateOnePersonCPU(
 
 }//
 
-void simulateOneSTOPIntersectionCPU(
-  uint i,
-  float deltaTime,
-  float currentTime, std::vector<B18IntersectionData> &intersections,
-  std::vector<uchar> &trafficLights,
-  std::vector<LC::B18EdgeData> &edgesData,//for the length
-  std::vector<uchar> &laneMap,//to check if there are cars
-  uint mapToReadShift) {
-  const float deltaEvent = 0; //10.0f;!!!! CHANGE
+namespace {
+void setIntersectionApproachLight(
+    const B18IntersectionData &inter,
+    int incomingIndex,
+    uchar state,
+    std::vector<uchar> &trafficLights) {
+  const int edgeSlot = inter.incomingEdgeIndex[incomingIndex];
+  const uint packed = inter.edge[edgeSlot];
+  const uint edgeBase = packed & kMaskLaneMap;
+  const uchar numLines = static_cast<uchar>(packed >> 24);
+  for (int lane = 0; lane < numLines; ++lane) {
+    trafficLights[edgeBase + lane] = state;
+  }
+}
 
-  //if(i==0)printf("i %d\n",i);
-  if (currentTime > intersections[i].nextEvent &&
-      intersections[i].totalInOutEdges > 0) {
-    uint edgeOT = intersections[i].edge[intersections[i].state];
-    uchar numLinesO = edgeOT >> 24;
-    uint edgeONum = edgeOT & kMaskLaneMap; // 0xFFFFF
-
-    // red old traffic lights
-    for (int nL = 0; nL < numLinesO; nL++) {
-      trafficLights[edgeONum + nL] = 0x00; //red old traffic light
-    }
-
-    for (int iN = 0; iN <= intersections[i].totalInOutEdges + 1;
-         iN++) { //to give a round
-      intersections[i].state = (intersections[i].state + 1) %
-                               intersections[i].totalInOutEdges;//next light
-
-      if ((intersections[i].edge[intersections[i].state] & kMaskInEdge) ==
-          kMaskInEdge) {  // 0x800000
-        uint edgeIT = intersections[i].edge[intersections[i].state];
-        uint edgeINum = edgeIT & kMaskLaneMap; //get edgeI 0xFFFFF
-        uchar numLinesI = edgeIT >> 24;
-        /// check if someone in this edge
-        int rangeToCheck = 5.0f; //5m
-        ushort firstPosToCheck = edgesData[edgeINum].length -
-                                 intersectionClearance; //last po
-        bool atLeastOneStopped = false;
-
-        for (int posCheck = firstPosToCheck; rangeToCheck >= 0 &&
-             posCheck >= 0;
-             posCheck--, rangeToCheck--) { //as many cells as the rangeToCheck says
-          for (int nL = 0; nL < numLinesI; nL++) {
-            //int cellNum = mapToReadShift + maxWidth * (edgeINum + nL) + posCheck;
-            const uint posToSample = mapToReadShift + kMaxMapWidthM * (edgeINum + (((int)(
-                                       posCheck / kMaxMapWidthM)) * numLinesI) + nL) + posCheck % kMaxMapWidthM;
-
-
-            if (laneMap[posToSample] == 0) { //car stopped
-              trafficLights[edgeINum + nL] = 0x0F; // STOP SIGN 0x0F--> Let pass
-              atLeastOneStopped = true;
-            }
-          }
-        }
-
-        if (atLeastOneStopped == true) {
-          intersections[i].nextEvent = currentTime +
-                                       deltaEvent; //just move forward time if changed (otherwise check in next iteration)
-          break;
-        }
+void detectIntersectionApproachCPU(
+    const B18IntersectionData &inter,
+    int incomingIndex,
+    const std::vector<B18EdgeData> &edgesData,
+    const std::vector<uchar> &laneMap,
+    uint mapToReadShift,
+    bool &presence,
+    bool &stopped) {
+  presence = false;
+  stopped = false;
+  const uint packed = inter.edge[inter.incomingEdgeIndex[incomingIndex]];
+  const uint edgeBase = packed & kMaskLaneMap;
+  const uchar numLines = static_cast<uchar>(packed >> 24);
+  if (edgeBase >= edgesData.size() || numLines == 0) return;
+  const int cells = static_cast<int>(std::ceil(edgesData[edgeBase].length));
+  const int startCell = std::max(0, cells - kControlDetectDistanceM);
+  for (int pos = startCell; pos < cells; ++pos) {
+    const int chunk = pos / kMaxMapWidthM;
+    const int within = pos % kMaxMapWidthM;
+    for (int lane = 0; lane < numLines; ++lane) {
+      const uint index = mapToReadShift + kMaxMapWidthM *
+          (edgeBase + chunk * static_cast<uint>(numLines) + lane) + within;
+      if (index >= laneMap.size()) continue;
+      const uchar value = laneMap[index];
+      if (value != 0xFF) {
+        presence = true;
+        if (value == 0) stopped = true;
       }
     }
   }
-}//
+}
+}  // namespace
 
-void simulateOneIntersectionCPU(uint i, float currentTime,
-                                std::vector<B18IntersectionData> &intersections,
-                                std::vector<uchar> &trafficLights) {
-  const float deltaEvent = 20.0f; /// !!!!
+void simulateOneIntersectionCPU(
+    uint i,
+    float currentTime,
+    std::vector<B18IntersectionData> &intersections,
+    std::vector<uchar> &trafficLights,
+    const std::vector<B18EdgeData> &edgesData,
+    const std::vector<uchar> &laneMap,
+    uint mapToReadShift) {
+  if (i >= intersections.size()) return;
+  B18IntersectionData &inter = intersections[i];
+  if (inter.totalInOutEdges == 0 || inter.incomingCount == 0) return;
+  const int n = inter.incomingCount;
 
-  //if (DEBUG_T_LIGHT == 1) printf("Inter %d CurrTime %.1f Next Event %.1f InOut %d\n", i, currentTime, intersections[i].nextEvent, intersections[i].totalInOutEdges);
-  if (currentTime > intersections[i].nextEvent &&
-      intersections[i].totalInOutEdges > 0) {
-
-    uint edgeOT = intersections[i].edge[intersections[i].state];
-    uchar numLinesO = edgeOT >> 24;
-    uint edgeONum = edgeOT & kMaskLaneMap; // 0xFFFFF;
-
-    if (DEBUG_T_LIGHT == 1) {
-      printf("Inter %d: Event happen: numLines %u laneMap %u\n", i, numLinesO,
-             edgeONum);
+  if (inter.controlType == kControlSignalized) {
+    if (currentTime > inter.nextEvent) {
+      for (int k = 0; k < n; ++k)
+        setIntersectionApproachLight(inter, k, 0x00, trafficLights);
+      inter.state = static_cast<ushort>((inter.state + 1) % n);
+      setIntersectionApproachLight(inter, inter.state, 0xFF, trafficLights);
+      inter.activeIncoming = static_cast<uchar>(inter.state);
+      inter.nextEvent = currentTime + kIntersectionEventSeconds;
     }
+    return;
+  }
 
-    // red old traffic lights
-    if ((edgeOT & kMaskInEdge) == kMaskInEdge) { // Just do it if we were in in
-      for (int nL = 0; nL < numLinesO; nL++) {
-        trafficLights[edgeONum + nL] = 0x00; //red old traffic light
+  bool presence[kMaxIntersectionEdges] = {};
+  bool stopped[kMaxIntersectionEdges] = {};
+  for (int k = 0; k < n; ++k) {
+    detectIntersectionApproachCPU(inter, k, edgesData, laneMap,
+                                  mapToReadShift, presence[k], stopped[k]);
+  }
 
-        if (DEBUG_T_LIGHT == 1) {
-          printf("Inter %d: Event happen: numLines %u laneMap %u --> Set red traffic light %u\n",
-                 i, numLinesO, edgeONum, edgeONum + nL);
+  int chosen = -1;
+  const int active = inter.activeIncoming;
+  if (inter.controlType == kControlStop) {
+    if (active < n && presence[active]) {
+      chosen = active;
+    } else {
+      uint8_t minPriority = 255;
+      for (int k = 0; k < n; ++k) {
+        if (!presence[k] || !stopped[k]) continue;
+        minPriority = std::min(minPriority,
+            inter.edgePriority[inter.incomingEdgeIndex[k]]);
+      }
+      for (int offset = 0; offset < n; ++offset) {
+        const int k = (inter.state + offset) % n;
+        if (presence[k] && stopped[k] &&
+            inter.edgePriority[inter.incomingEdgeIndex[k]] == minPriority) {
+          chosen = k;
+          break;
         }
       }
+      if (chosen >= 0)
+        inter.state = static_cast<ushort>((chosen + 1) % n);
     }
-
-    for (int iN = 0; iN <= intersections[i].totalInOutEdges + 1;
-         iN++) { //to give a round
-      intersections[i].state = (intersections[i].state + 1) %
-                               intersections[i].totalInOutEdges;//next light
-
-      if ((intersections[i].edge[intersections[i].state] & kMaskInEdge) ==
-          kMaskInEdge) {  // 0x800000
-        // green new traffic lights
-        uint edgeIT = intersections[i].edge[intersections[i].state];
-        uint edgeINum = edgeIT & kMaskLaneMap; //  0xFFFFF; //get edgeI
-        uchar numLinesI = edgeIT >> 24;
-
-        for (int nL = 0; nL < numLinesI; nL++) {
-          trafficLights[edgeINum + nL] = 0xFF;
-
-          if (DEBUG_T_LIGHT == 1) {
-            printf("Inter %d: Event happen: numLines %u laneMap %u --> Set green traffic light %u\n",
-                   i, numLinesO, edgeONum, edgeINum + nL);
-          }
+  } else {
+    uint8_t minPriority = 255;
+    int presentCount = 0;
+    for (int k = 0; k < n; ++k) {
+      if (!presence[k]) continue;
+      ++presentCount;
+      minPriority = std::min(minPriority,
+          inter.edgePriority[inter.incomingEdgeIndex[k]]);
+    }
+    if (presentCount == 0) {
+      inter.activeIncoming = kNoActiveIncoming;
+      for (int k = 0; k < n; ++k)
+        setIntersectionApproachLight(inter, k, 0xFF, trafficLights);
+      return;
+    }
+    if (active < n && presence[active] &&
+        inter.edgePriority[inter.incomingEdgeIndex[active]] == minPriority) {
+      chosen = active;
+    } else {
+      for (int offset = 0; offset < n; ++offset) {
+        const int k = (inter.state + offset) % n;
+        if (presence[k] &&
+            inter.edgePriority[inter.incomingEdgeIndex[k]] == minPriority) {
+          chosen = k;
+          break;
         }
-
-        //trafficLights[edgeINum]=0xFF;
-        break;
       }
-    }//green new traffic light
+      if (chosen >= 0)
+        inter.state = static_cast<ushort>((chosen + 1) % n);
+    }
+  }
 
-    //printf("i %d CHANGE state %u of %d (Old edge %u New Edge %u)\n",i,intersections[i].state,intersections[i].totalInOutEdges,edgeO,edgeI);
-    ////
-    intersections[i].nextEvent = currentTime + deltaEvent;
+  if (chosen < 0) {
+    inter.activeIncoming = kNoActiveIncoming;
+    for (int k = 0; k < n; ++k)
+      setIntersectionApproachLight(inter, k, 0x00, trafficLights);
+    return;
+  }
+  inter.activeIncoming = static_cast<uchar>(chosen);
+  for (int k = 0; k < n; ++k) {
+    setIntersectionApproachLight(inter, k, k == chosen ? 0xFF : 0x00,
+                                 trafficLights);
   }
 }//
 
@@ -2248,7 +2280,8 @@ void B18TrafficSimulator::simulateInCPU(float startTimeH, float endTimeH) {
     }
 
     for (int i = 0; i < intersections.size(); i++) {
-      simulateOneIntersectionCPU(i, currentTime, intersections, trafficLights);
+      simulateOneIntersectionCPU(i, currentTime, intersections, trafficLights,
+                                 edgesData, laneMap, mapToReadShift);
     }
 
     //printf("Sim people\n");

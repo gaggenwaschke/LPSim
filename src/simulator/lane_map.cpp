@@ -27,6 +27,17 @@ B18TrafficLaneMap::~B18TrafficLaneMap() {
 }//
 
 namespace {
+  void resetIntersectionControl(LC::B18IntersectionData &inter, uint8_t controlType) {
+    inter.controlType = controlType;
+    inter.incomingCount = 0;
+    inter.activeIncoming = kNoActiveIncoming;
+    inter.nextEvent = 0.0f;
+    inter.state = 0;
+    for (int k = 0; k < kMaxIntersectionEdges; ++k) {
+      inter.incomingEdgeIndex[k] = 0;
+      inter.edgePriority[k] = 5;
+    }
+  }
   bool compareSecondPartTupleC(const
     std::pair<LC::RoadGraph::roadGraphEdgeDesc_BI, float> &i,
     const std::pair<LC::RoadGraph::roadGraphEdgeDesc_BI, float> &j) {
@@ -255,8 +266,11 @@ void B18TrafficLaneMap::createLaneMapSP_n(int ngpus, const std::vector<int>verte
     trafficLights_n[i].assign(tNumMapWidth_n[i], 0);
     int index = 0;
     for(int j=0;j < cnt_vertice_i; j++){
-        intersections_n[i][j].nextEvent = 0.0f;
         int vertexId=partitions[i][j];
+        uint8_t controlType = kControlUnsignalized;
+        if (vertexId < static_cast<int>(graph_->node_control_type_.size()))
+          controlType = graph_->node_control_type_[vertexId];
+        resetIntersectionControl(intersections_n[i][j], controlType);
         intersections_n[i][j].totalInOutEdges = graph_->vertex_edges_[vertexId].size();
         if (intersections_n[i][j].totalInOutEdges <= 0) {
           printf("Vertex without in/out edges\n");
@@ -339,6 +353,8 @@ void B18TrafficLaneMap::createLaneMapSP_n(int ngpus, const std::vector<int>verte
             intersections_n[i][j].edge[totalCount] = edgeDescToLaneMapNumSP_n[i][edgeAngleOut[outCount].first];
             intersections_n[i][j].edge[totalCount] |= (edgesData_n[i][intersections_n[i][j].edge[totalCount]].numLines << 24); //put the number of lines in each edge
             intersections_n[i][j].edge[totalCount] |= kMaskOutEdge; // 0x000000 mask to define out edge
+            intersections_n[i][j].edgePriority[totalCount] =
+                edgeAngleOut[outCount].first->second.priority;
             //std::cout << "edgeDesc " << edgeDescToLaneMapNumSP[edgeAngleOut[outCount].first] << "\n";
             outCount++;
           } else {
@@ -346,6 +362,9 @@ void B18TrafficLaneMap::createLaneMapSP_n(int ngpus, const std::vector<int>verte
             intersections_n[i][j].edge[totalCount] = edgeDescToLaneMapNumSP_n[i][edgeAngleIn[inCount].first];
             intersections_n[i][j].edge[totalCount] |= (edgesData_n[i][intersections_n[i][j].edge[totalCount]].numLines << 24); //put the number of lines in each edge
             intersections_n[i][j].edge[totalCount] |= kMaskInEdge; // 0x800000 mask to define in edge
+            intersections_n[i][j].edgePriority[totalCount] =
+                edgeAngleIn[inCount].first->second.priority;
+            intersections_n[i][j].incomingEdgeIndex[intersections_n[i][j].incomingCount++] = totalCount;
             inCount++;
           }
 
@@ -366,7 +385,10 @@ void B18TrafficLaneMap::createLaneMapSP_n(int ngpus, const std::vector<int>verte
     //intersections[std::get<0>(vertex)].state = 0;
     //intersections[std::get<0>(vertex)].nextEvent = 0.0f;
     //intersections[std::get<0>(vertex)].totalInOutEdges = vertex.second.size();
-    intersections[std::get<0>(vertex)].nextEvent = 0.0f;
+    uint8_t controlType = kControlUnsignalized;
+    if (std::get<0>(vertex) < static_cast<int>(graph_->node_control_type_.size()))
+      controlType = graph_->node_control_type_[std::get<0>(vertex)];
+    resetIntersectionControl(intersections[std::get<0>(vertex)], controlType);
     intersections[std::get<0>(vertex)].totalInOutEdges = vertex.second.size();
     if (intersections[std::get<0>(vertex)].totalInOutEdges <= 0) {
       printf("Vertex without in/out edges\n");
@@ -465,6 +487,8 @@ void B18TrafficLaneMap::createLaneMapSP_n(int ngpus, const std::vector<int>verte
         intersections[std::get<0>(vertex)].edge[totalCount] = edgeDescToLaneMapNumSP[edgeAngleOut[outCount].first];
         intersections[std::get<0>(vertex)].edge[totalCount] |= (edgesData[intersections[std::get<0>(vertex)].edge[totalCount]].numLines << 24); //put the number of lines in each edge
         intersections[std::get<0>(vertex)].edge[totalCount] |= kMaskOutEdge; // 0x000000 mask to define out edge
+        intersections[std::get<0>(vertex)].edgePriority[totalCount] =
+            edgeAngleOut[outCount].first->second.priority;
         //std::cout << "edgeDesc " << edgeDescToLaneMapNumSP[edgeAngleOut[outCount].first] << "\n";
         outCount++;
       } else {
@@ -472,6 +496,9 @@ void B18TrafficLaneMap::createLaneMapSP_n(int ngpus, const std::vector<int>verte
         intersections[std::get<0>(vertex)].edge[totalCount] = edgeDescToLaneMapNumSP[edgeAngleIn[inCount].first];
         intersections[std::get<0>(vertex)].edge[totalCount] |= (edgesData[intersections[std::get<0>(vertex)].edge[totalCount]].numLines << 24); //put the number of lines in each edge
         intersections[std::get<0>(vertex)].edge[totalCount] |= kMaskInEdge; // 0x800000 mask to define in edge
+        intersections[std::get<0>(vertex)].edgePriority[totalCount] =
+            edgeAngleIn[inCount].first->second.priority;
+        intersections[std::get<0>(vertex)].incomingEdgeIndex[intersections[std::get<0>(vertex)].incomingCount++] = totalCount;
         inCount++;
       }
 
@@ -611,7 +638,10 @@ void B18TrafficLaneMap::createLaneMapSP(const std::shared_ptr<abm::Graph>& graph
     //intersections[std::get<0>(vertex)].state = 0;
     //intersections[std::get<0>(vertex)].nextEvent = 0.0f;
     //intersections[std::get<0>(vertex)].totalInOutEdges = vertex.second.size();
-    intersections[std::get<0>(vertex)].nextEvent = 0.0f;
+    uint8_t controlType = kControlUnsignalized;
+    if (std::get<0>(vertex) < static_cast<int>(graph_->node_control_type_.size()))
+      controlType = graph_->node_control_type_[std::get<0>(vertex)];
+    resetIntersectionControl(intersections[std::get<0>(vertex)], controlType);
     intersections[std::get<0>(vertex)].totalInOutEdges = vertex.second.size();
     if (intersections[std::get<0>(vertex)].totalInOutEdges <= 0) {
       printf("Vertex without in/out edges\n");
@@ -710,6 +740,8 @@ void B18TrafficLaneMap::createLaneMapSP(const std::shared_ptr<abm::Graph>& graph
         intersections[std::get<0>(vertex)].edge[totalCount] = edgeDescToLaneMapNumSP[edgeAngleOut[outCount].first];
         intersections[std::get<0>(vertex)].edge[totalCount] |= (edgesData[intersections[std::get<0>(vertex)].edge[totalCount]].numLines << 24); //put the number of lines in each edge
         intersections[std::get<0>(vertex)].edge[totalCount] |= kMaskOutEdge; // 0x000000 mask to define out edge
+        intersections[std::get<0>(vertex)].edgePriority[totalCount] =
+            edgeAngleOut[outCount].first->second.priority;
         //std::cout << "edgeDesc " << edgeDescToLaneMapNumSP[edgeAngleOut[outCount].first] << "\n";
         outCount++;
       } else {
@@ -717,6 +749,9 @@ void B18TrafficLaneMap::createLaneMapSP(const std::shared_ptr<abm::Graph>& graph
         intersections[std::get<0>(vertex)].edge[totalCount] = edgeDescToLaneMapNumSP[edgeAngleIn[inCount].first];
         intersections[std::get<0>(vertex)].edge[totalCount] |= (edgesData[intersections[std::get<0>(vertex)].edge[totalCount]].numLines << 24); //put the number of lines in each edge
         intersections[std::get<0>(vertex)].edge[totalCount] |= kMaskInEdge; // 0x800000 mask to define in edge
+        intersections[std::get<0>(vertex)].edgePriority[totalCount] =
+            edgeAngleIn[inCount].first->second.priority;
+        intersections[std::get<0>(vertex)].incomingEdgeIndex[intersections[std::get<0>(vertex)].incomingCount++] = totalCount;
         inCount++;
       }
 
@@ -824,8 +859,11 @@ void B18TrafficLaneMap::createLaneMap(
   //memset(trafficLights.data(), 0, trafficLights.size()*sizeof(uchar));
 
   for (boost::tie(vi, viEnd) = boost::vertices(inRoadGraph.myRoadGraph_BI); vi != viEnd; ++vi) {
-    intersections[*vi].state = 0;
-    intersections[*vi].nextEvent = 0.0f;
+    uint8_t controlType = kControlUnsignalized;
+    const uchar nodeType = inRoadGraph.myRoadGraph_BI[*vi].bType;
+    if (nodeType == 2) controlType = kControlSignalized;
+    else if (nodeType == 3) controlType = kControlStop;
+    resetIntersectionControl(intersections[*vi], controlType);
     intersections[*vi].totalInOutEdges = boost::degree(*vi, inRoadGraph.myRoadGraph_BI);
     if (intersections[*vi].totalInOutEdges <= 0) {
       printf("Vertex without in/out edges\n");
@@ -927,6 +965,8 @@ void B18TrafficLaneMap::createLaneMap(
         intersections[*vi].edge[totalCount] = edgeDescToLaneMapNum[edgeAngleIn[inCount].first];
         intersections[*vi].edge[totalCount] |= (edgesData[intersections[*vi].edge[totalCount]].numLines << 24); //put the number of lines in each edge
         intersections[*vi].edge[totalCount] |= kMaskInEdge; // 0x800000 mask to define in edge
+        intersections[*vi].edgePriority[totalCount] = 5;
+        intersections[*vi].incomingEdgeIndex[intersections[*vi].incomingCount++] = totalCount;
         inCount++;
       }
 
@@ -947,6 +987,7 @@ void B18TrafficLaneMap::resetIntersections(std::vector<B18IntersectionData>
     intersections[i].nextEvent =
       0.0f; //otherwise they not change until reach time again
     intersections[i].state = 0; //to make the system to repeat same execution
+    intersections[i].activeIncoming = kNoActiveIncoming;
   }
 
   if (trafficLights.size() > 0) {

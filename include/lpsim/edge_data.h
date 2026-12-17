@@ -26,6 +26,12 @@ constexpr float kIntersectionEventSeconds = 20.0f;
 const uint kMaskOutEdge = 0x000000;
 const uint kMaskInEdge = 0x800000;
 const uint kMaskLaneMap = 0x007FFFFF;
+constexpr uint8_t kControlUnsignalized = 0;
+constexpr uint8_t kControlSignalized = 1;
+constexpr uint8_t kControlStop = 2;
+constexpr uint8_t kNoActiveIncoming = 255;
+constexpr int kMaxIntersectionEdges = 28;
+constexpr int kControlDetectDistanceM = 30;
 
 namespace LC {
 
@@ -45,9 +51,14 @@ struct B18IntersectionData {
   ushort state;
   ushort stateLine;
   ushort totalInOutEdges;
-  uint edge[28];
+  uint edge[kMaxIntersectionEdges];
   float nextEvent;
   bool isVertiport;
+  uint8_t controlType;
+  uint8_t incomingCount;
+  uint8_t incomingEdgeIndex[kMaxIntersectionEdges];
+  uint8_t edgePriority[kMaxIntersectionEdges];
+  uint8_t activeIncoming;
 
   // Vertiport capacity modeling (only active when isVertiport == true)
   ushort vertiportPadCapacity;    // max simultaneous takeoff/landing pads

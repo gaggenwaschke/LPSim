@@ -2,10 +2,53 @@
 #include <string>
 #include <fstream>
 #include <cassert>
+#include <algorithm>
+#include <cctype>
+#include <sstream>
+
+namespace {
+std::string normaliseHighwayToken(const std::string& highway) {
+  std::string text = highway;
+  std::transform(text.begin(), text.end(), text.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return text;
+}
+
+uint8_t roadPriorityFromHighway(const std::string& highway) {
+  const std::string text = normaliseHighwayToken(highway);
+  std::stringstream stream(text);
+  std::string token;
+  uint8_t best = 5;
+  bool found = false;
+  while (std::getline(stream, token, ';')) {
+    if (token == "motorway") { best = 0; found = true; break; }
+    if (token == "motorway_link") { best = 1; found = true; }
+    else if (token == "trunk" && (!found || best > 2)) { best = 2; found = true; }
+    else if (token == "trunk_link" && (!found || best > 3)) { best = 3; found = true; }
+    else if (token == "primary" && (!found || best > 4)) { best = 4; found = true; }
+    else if (token == "primary_link" && (!found || best > 5)) { best = 5; found = true; }
+    else if (token == "secondary" && (!found || best > 6)) { best = 6; found = true; }
+    else if (token == "secondary_link" && (!found || best > 7)) { best = 7; found = true; }
+    else if (token == "tertiary" && (!found || best > 8)) { best = 8; found = true; }
+    else if (token == "tertiary_link" && (!found || best > 9)) { best = 9; found = true; }
+    else if ((token == "residential" || token == "service" || token == "living_street") && (!found || best > 10)) { best = 10; found = true; }
+    else if (token == "unclassified" && (!found || best > 8)) { best = 8; found = true; }
+  }
+  return best;
+}
+
+uint8_t controlTypeFromHighway(const std::string& highway) {
+  const std::string text = normaliseHighwayToken(highway);
+  if (text.find("traffic_signals") != std::string::npos) return kControlSignalized;
+  if (text.find("stop") != std::string::npos) return kControlStop;
+  return kControlUnsignalized;
+}
+}  // namespace
 
 inline void abm::Graph::add_edge(const graph::vertex_t vertex_from, const graph::vertex_t vertex_to,
   const float length, const float lanes, const float max_speed_limit_mps,
-  const graph::vertex_t edgeid = std::numeric_limits<abm::graph::vertex_t>::max()) {
+  const graph::vertex_t edgeid,
+  const std::string& highway) {
   
   EdgeProperties newEdgeProperties;
   newEdgeProperties.length = length;
@@ -16,6 +59,8 @@ inline void abm::Graph::add_edge(const graph::vertex_t vertex_from, const graph:
       edgeid == std::numeric_limits<abm::graph::vertex_t>::max()
           ? static_cast<int>(this->edgeid_)
           : static_cast<int>(edgeid);
+  newEdgeProperties.highway = highway;
+  newEdgeProperties.priority = roadPriorityFromHighway(highway);
 
   graph::vertex_t vertex1, vertex2;
   if (this->directed_) {
@@ -166,6 +211,7 @@ bool abm::Graph::read_graph_osm(const std::string& filename) {
   std::getline(probe, headerLine);
   probe.close();
   bool hasOsmidColumns = (headerLine.find("osmid_u") != std::string::npos);
+  bool hasHighwayColumns = (headerLine.find("highway") != std::string::npos);
 
   try {
     abm::graph::vertex_t nvertices = 0;
@@ -174,7 +220,23 @@ bool abm::Graph::read_graph_osm(const std::string& filename) {
     abm::graph::edge_id_t edgeid;
     abm::graph::vertex_t v1, v2;
 
-    if (hasOsmidColumns) {
+    if (hasOsmidColumns && hasHighwayColumns) {
+      csvio::CSVReader<9> in(filename);
+      in.read_header(csvio::ignore_extra_column | csvio::ignore_missing_column,
+                     "uniqueid", "osmid_u", "osmid_v", "length", "lanes",
+                     "speed_mph", "u", "v", "highway");
+      abm::graph::vertex_t osmid_v1, osmid_v2;
+      std::string highway;
+      while (in.read_row(edgeid, osmid_v1, osmid_v2, length, lanes, speed_mph, v1, v2, highway)) {
+        float max_speed_limit_mps = (speed_mph / 3600.0f) * 1609.34f;
+        if (edges_.find(std::make_pair(v1, v2)) == edges_.end()) {
+          this->add_edge(v1, v2, length, lanes, max_speed_limit_mps, edgeid, highway);
+        }
+        ++nvertices;
+        edge_vertex_map_[v1] = index;
+        ++index;
+      }
+    } else if (hasOsmidColumns) {
       csvio::CSVReader<8> in(filename);
       in.read_header(csvio::ignore_extra_column, "uniqueid", "osmid_u", "osmid_v", "length", "lanes", "speed_mph", "u", "v");
       abm::graph::vertex_t osmid_v1, osmid_v2;
@@ -264,6 +326,9 @@ bool abm::Graph::read_vertices(const std::string& filename) {
     in.read_header(csvio::ignore_extra_column, "osmid", "x", "y", "ref", "highway", "index");
     while (in.read_row(osmid, lat, lon, ref, highway, nodeIndex)) {
       this->nodeIndex_to_osmid_[nodeIndex] = osmid;
+      if (nodeIndex >= this->node_control_type_.size())
+        this->node_control_type_.resize(nodeIndex + 1, kControlUnsignalized);
+      this->node_control_type_[nodeIndex] = controlTypeFromHighway(highway);
       QVector3D pos(lat, lon, 0);
       pos += centerV;
       pos *= scale;
@@ -279,6 +344,9 @@ bool abm::Graph::read_vertices(const std::string& filename) {
     while (in.read_row(osmid, lat, lon, ref, highway)) {
       nodeIndex = autoIndex++;
       this->nodeIndex_to_osmid_[nodeIndex] = osmid;
+      if (nodeIndex >= this->node_control_type_.size())
+        this->node_control_type_.resize(nodeIndex + 1, kControlUnsignalized);
+      this->node_control_type_[nodeIndex] = controlTypeFromHighway(highway);
       QVector3D pos(lat, lon, 0);
       pos += centerV;
       pos *= scale;
