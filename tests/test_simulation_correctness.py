@@ -29,6 +29,7 @@ def _write_scenario(
     *,
     end_hour: float = 6.0,
     live_viz: bool = False,
+    live_viz_interval_s: float = 5.0,
     num_gpus: int = 1,
     partitions: list[int] | None = None,
 ) -> Path:
@@ -83,7 +84,7 @@ def _write_scenario(
                 f"NUM_GPUS={num_gpus}",
                 f"LIVE_VIZ={'true' if live_viz else 'false'}",
                 "LIVE_VIZ_FILE=live_frames.lpf",
-                "LIVE_VIZ_INTERVAL_S=5",
+                f"LIVE_VIZ_INTERVAL_S={live_viz_interval_s}",
                 "LIVE_VIZ_MAX_FPS=0",
             ]
         )
@@ -220,6 +221,44 @@ def test_routes_complete_and_departures_at_window_end_remain_waiting(
     assert int(waiting["active"]) == 0
     assert float(waiting["distance"]) == 0.0
     assert float(waiting["last_time_simulated"]) == 0.0
+
+
+def test_trip_lifecycle_waits_for_departure_then_completes(tmp_path: Path) -> None:
+    from frame_format import FrameDecoder
+
+    nodes = [(0, -122.40, 37.70), (1, -122.39, 37.70)]
+    edges = [(100, 0, 1, 1200.0, 1, 20.0)]
+    departures = (18000.0, 18005.0)
+    _write_scenario(
+        tmp_path,
+        nodes,
+        edges,
+        [(departure, 0, 1) for departure in departures],
+        end_hour=5.05,
+        live_viz=True,
+        live_viz_interval_s=0.5,
+    )
+
+    _run_simulation(tmp_path)
+
+    people = _read_rows(tmp_path / "0_people5to5.csv")
+    assert len(people) == 2
+    assert [float(person["time_departure"]) for person in people] == list(departures)
+    assert all(int(person["active"]) == 2 for person in people)
+    assert all(float(person["distance"]) == pytest.approx(1200.0) for person in people)
+    assert all(int(person["path_length_gpu"]) == 1 for person in people)
+
+    frames = FrameDecoder().feed((tmp_path / "live_frames.lpf").read_bytes())
+    before_second_departure = [
+        frame for frame in frames if frame["t"] <= departures[1]
+    ]
+    shortly_after_second_departure = [
+        frame for frame in frames if departures[1] < frame["t"] <= departures[1] + 1.0
+    ]
+    assert before_second_departure
+    assert all(frame["active_agents"] == 1 for frame in before_second_departure)
+    assert shortly_after_second_departure
+    assert all(frame["active_agents"] == 2 for frame in shortly_after_second_departure)
 
 
 def test_fractional_simulation_window_does_not_run_past_end(tmp_path: Path) -> None:
