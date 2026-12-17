@@ -223,6 +223,26 @@ def test_routes_complete_and_departures_at_window_end_remain_waiting(
     assert float(waiting["last_time_simulated"]) == 0.0
 
 
+def _signalized_cross_network() -> tuple[
+    list[tuple[int, float, float]],
+    list[tuple[int, int, int, float, int, float]],
+]:
+    nodes = [
+        (0, -122.401, 37.700),
+        (1, -122.400, 37.700),
+        (2, -122.399, 37.700),
+        (3, -122.400, 37.699),
+        (4, -122.400, 37.701),
+    ]
+    edges = [
+        (100, 0, 1, 60.0, 1, 20.0),
+        (101, 1, 2, 60.0, 1, 20.0),
+        (102, 3, 1, 60.0, 1, 20.0),
+        (103, 1, 4, 60.0, 1, 20.0),
+    ]
+    return nodes, edges
+
+
 def test_trip_lifecycle_waits_for_departure_then_completes(tmp_path: Path) -> None:
     from frame_format import FrameDecoder
 
@@ -259,6 +279,53 @@ def test_trip_lifecycle_waits_for_departure_then_completes(tmp_path: Path) -> No
     assert all(frame["active_agents"] == 1 for frame in before_second_departure)
     assert shortly_after_second_departure
     assert all(frame["active_agents"] == 2 for frame in shortly_after_second_departure)
+
+
+def test_traffic_signal_waits_on_red_and_proceeds_on_green(tmp_path: Path) -> None:
+    from frame_format import FrameDecoder
+
+    nodes, edges = _signalized_cross_network()
+    _write_scenario(
+        tmp_path,
+        nodes,
+        edges,
+        [(18000.0, 0, 2), (18000.0, 3, 4)],
+        end_hour=5.05,
+        live_viz=True,
+        live_viz_interval_s=0.5,
+    )
+
+    _run_simulation(tmp_path)
+
+    people = _read_rows(tmp_path / "0_people5to5.csv")
+    assert len(people) == 2
+    assert all(int(person["active"]) == 2 for person in people)
+    assert all(float(person["distance"]) == pytest.approx(120.0) for person in people)
+
+    red_approach = people[0]
+    green_approach = people[1]
+    assert float(green_approach["last_time_simulated"]) < 18020.0
+    assert float(red_approach["last_time_simulated"]) > 18030.0
+
+    frames = FrameDecoder().feed((tmp_path / "live_frames.lpf").read_bytes())
+    red_waiting_frames = [
+        frame
+        for frame in frames
+        if 18010.0 <= frame["t"] <= 18020.0
+        and dict(frame["segments"]).get(100) == pytest.approx(0.0, abs=0.01)
+    ]
+    assert red_waiting_frames
+    assert all(
+        101 not in dict(frame["segments"])
+        for frame in frames
+        if frame["t"] <= 18020.0
+    )
+    assert any(
+        101 in dict(frame["segments"]) for frame in frames if frame["t"] > 18020.0
+    )
+    assert any(
+        103 in dict(frame["segments"]) for frame in frames if frame["t"] < 18020.0
+    )
 
 
 def test_fractional_simulation_window_does_not_run_past_end(tmp_path: Path) -> None:

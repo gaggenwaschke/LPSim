@@ -1785,6 +1785,16 @@ __global__ void kernel_trafficSimulation(
     }
   }
 
+  // Red traffic lights act as a stopped obstacle at the stop line.
+  if (!isUAM && !found && nextEdge != END_OF_PATH &&
+      byteInLine < numOfCells && numCellsCheck > 0 &&
+      trafficLights[currentEdge_d + vehicles.numOfLaneInEdge[p]] == 0x00) {
+    s = static_cast<float>(numOfCells - byteInLine);
+    delta_v = vehicles.v[p];
+    nextVehicleIsATrafficLight = true;
+    found = true;
+  }
+
   // NEXT LINE
   // e) MOVING ALONG IN THE NEXT EDGE
   if (!found && numCellsCheck > 0) { //check if in next line
