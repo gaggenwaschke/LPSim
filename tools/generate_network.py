@@ -36,10 +36,30 @@ EDGE_COLUMNS = [
     "length",
     "lanes",
     "speed_mph",
+    "highway",
     "u",
     "v",
 ]
 GEOMETRY_COLUMNS = ["uniqueid", "seq", "lon", "lat"]
+
+REGIONAL_SPEED_LIMITS_KPH = {
+    "germany": {
+        "motorway": 130,
+        "motorway_link": 80,
+        "trunk": 100,
+        "trunk_link": 80,
+        "primary": 100,
+        "primary_link": 80,
+        "secondary": 100,
+        "secondary_link": 80,
+        "tertiary": 100,
+        "tertiary_link": 80,
+        "unclassified": 100,
+        "residential": 50,
+        "living_street": 10,
+        "service": 30,
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -51,6 +71,7 @@ class NormalizedEdge:
     length: float
     lanes: int
     speed_mph: float
+    highway: str
     source_key: str
     geometry: tuple[tuple[float, float], ...] = ()
 
@@ -171,7 +192,21 @@ def _speed_tokens_to_mph(value: Any, default_unit: str) -> list[float]:
     return speeds
 
 
-def _parse_speed_mph(edge_data: dict[str, Any], default_speed_kph: float) -> float:
+def _primary_highway_class(value: Any, region_limits: Optional[dict[str, float]]) -> str:
+    tokens = [str(token).strip().lower() for token in _flatten_attribute(value)]
+    if region_limits:
+        for token in tokens:
+            if token in region_limits:
+                return token
+    return tokens[0] if tokens else ""
+
+
+def _parse_speed_mph(
+    edge_data: dict[str, Any],
+    default_speed_kph: Optional[float],
+    highway: str = "",
+    region_limits: Optional[dict[str, float]] = None,
+) -> float:
     candidates = (
         (edge_data.get("speed_mph"), "mph"),
         (edge_data.get("speed_kph"), "kph"),
@@ -183,7 +218,15 @@ def _parse_speed_mph(edge_data: dict[str, Any], default_speed_kph: float) -> flo
         speeds = _speed_tokens_to_mph(value, default_unit)
         if speeds:
             return sum(speeds) / len(speeds)
-    return default_speed_kph / KPH_PER_MPH
+    highway_class = _primary_highway_class(highway, region_limits)
+    if region_limits is not None and highway_class in region_limits:
+        return region_limits[highway_class] / KPH_PER_MPH
+    if default_speed_kph is not None:
+        return default_speed_kph / KPH_PER_MPH
+    raise ValueError(
+        "no explicit OSM speed and no fallback speed for highway class "
+        f"{highway_class or '<missing>'}"
+    )
 
 
 def _stringify_attribute(value: Any) -> str:
@@ -386,8 +429,9 @@ def _validate_node_coordinates(graph: Any) -> None:
 
 def _normalized_edges(
     graph: Any,
-    default_speed_kph: float,
+    default_speed_kph: Optional[float],
     default_lanes: int,
+    region_limits: Optional[dict[str, float]] = None,
 ) -> list[NormalizedEdge]:
     selected: dict[tuple[int, int], NormalizedEdge] = {}
 
@@ -397,6 +441,7 @@ def _normalized_edges(
         desc="Normalizing edges",
         unit="edge",
     ):
+        highway = _stringify_attribute(data.get("highway"))
         edge = NormalizedEdge(
             osmid_u=int(source),
             osmid_v=int(target),
@@ -406,7 +451,13 @@ def _normalized_edges(
                 default_lanes,
                 _as_bool(data.get("oneway", True)),
             ),
-            speed_mph=_parse_speed_mph(data, default_speed_kph),
+            speed_mph=_parse_speed_mph(
+                data,
+                default_speed_kph,
+                highway,
+                region_limits,
+            ),
+            highway=highway,
             source_key=str(key),
             geometry=_coerce_geometry_coordinates(data.get("geometry")),
         )
@@ -498,6 +549,7 @@ def _write_network(
                     "length": _format_float(edge.length, 3),
                     "lanes": edge.lanes,
                     "speed_mph": _format_float(edge.speed_mph, 6),
+                    "highway": edge.highway,
                     "u": node_indices[edge.osmid_u],
                     "v": node_indices[edge.osmid_v],
                 }
@@ -535,16 +587,30 @@ def generate_network(
     graph: Any,
     output: Path,
     connectivity: str = "strong",
-    default_speed_kph: float = 40.0,
+    default_speed_kph: Optional[float] = None,
     default_lanes: int = 1,
+    region: Optional[str] = None,
 ) -> tuple[int, int]:
     """Normalize a graph and write LPSim CSV files.
 
     Returns the number of exported nodes and directed edges.
     """
 
-    if not math.isfinite(default_speed_kph) or default_speed_kph <= 0:
-        raise ValueError("--default-speed-kph must be a positive finite number")
+    if region is not None and default_speed_kph is not None:
+        raise ValueError(
+            "--region and --default-speed-kph are mutually exclusive; "
+            "supply only one"
+        )
+    region_limits: Optional[dict[str, float]] = None
+    if region is not None:
+        if region not in REGIONAL_SPEED_LIMITS_KPH:
+            raise ValueError(f"unknown region: {region}")
+        region_limits = REGIONAL_SPEED_LIMITS_KPH[region]
+    else:
+        if default_speed_kph is None:
+            default_speed_kph = 40.0
+        if not math.isfinite(default_speed_kph) or default_speed_kph <= 0:
+            raise ValueError("--default-speed-kph must be a positive finite number")
     if default_lanes < 1:
         raise ValueError("--default-lanes must be at least 1")
 
@@ -552,7 +618,9 @@ def generate_network(
     dropped_edges = _remove_unusable_edges(graph)
     graph = _select_component(graph, connectivity)
     _validate_node_coordinates(graph)
-    edges = _normalized_edges(graph, default_speed_kph, default_lanes)
+    edges = _normalized_edges(
+        graph, default_speed_kph, default_lanes, region_limits
+    )
     if not edges:
         raise ValueError("the selected component contains no exportable road edges")
 
@@ -600,8 +668,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--default-speed-kph",
         type=float,
-        default=40.0,
-        help="Fallback speed for edges without maxspeed (default: 40)",
+        default=None,
+        help=(
+            "Fallback speed for edges without maxspeed (default: 40). "
+            "Mutually exclusive with --region."
+        ),
+    )
+    parser.add_argument(
+        "--region",
+        choices=sorted(REGIONAL_SPEED_LIMITS_KPH),
+        default=None,
+        help=(
+            "Use regional default speed limits by OSM highway class instead "
+            "of --default-speed-kph."
+        ),
     )
     parser.add_argument(
         "--default-lanes",
@@ -616,6 +696,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.region is not None and args.default_speed_kph is not None:
+        parser.error(
+            "--region and --default-speed-kph are mutually exclusive; "
+            "supply only one"
+        )
     try:
         if args.graphml is not None:
             graph = _load_graphml(args.graphml)
@@ -632,6 +717,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             connectivity=args.connectivity,
             default_speed_kph=args.default_speed_kph,
             default_lanes=args.default_lanes,
+            region=args.region,
         )
     except (RuntimeError, ValueError) as error:
         parser.error(str(error))

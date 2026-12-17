@@ -30,6 +30,7 @@ EDGE_COLUMNS = [
     "length",
     "lanes",
     "speed_mph",
+    "highway",
     "u",
     "v",
 ]
@@ -217,6 +218,14 @@ def test_exports_exact_current_schema_with_dense_ids(generated_network: Path) ->
     assert {int(row["osmid_u"]) for row in edges} <= osmids
     assert {int(row["osmid_v"]) for row in edges} <= osmids
 
+    node_highway = {int(row["osmid"]): row["highway"] for row in nodes}
+    assert node_highway[2_002] == "traffic_signals"
+    assert node_highway[3_003] == "motorway_junction"
+    edge_highway = {
+        (int(row["osmid_u"]), int(row["osmid_v"])): row["highway"] for row in edges
+    }
+    assert edge_highway[(LARGE_OSM_ID, 2_002)] == "primary"
+
 
 def test_exports_shape_points_for_the_selected_parallel_edge(
     generated_network: Path,
@@ -322,6 +331,87 @@ def test_normalizes_speed_units_lanes_and_numeric_constraints(
         assert math.isfinite(float(row["length"])) and float(row["length"]) > 0
         assert int(row["lanes"]) >= 1
         assert math.isfinite(float(row["speed_mph"])) and float(row["speed_mph"]) > 0
+
+
+def test_rejects_region_and_default_speed_together(tmp_path: Path) -> None:
+    graphml = tmp_path / "source.graphml"
+    output = tmp_path / "network"
+    _write_graphml_fixture(graphml)
+
+    result = _run(
+        GENERATOR,
+        "--graphml",
+        graphml,
+        "--output",
+        output,
+        "--region",
+        "germany",
+        "--default-speed-kph",
+        40,
+    )
+
+    assert result.returncode != 0
+    assert "mutually exclusive" in (result.stdout + result.stderr)
+
+
+def test_germany_region_sets_road_class_defaults(tmp_path: Path) -> None:
+    graph = nx.MultiDiGraph()
+    graph.graph["crs"] = "epsg:4326"
+    for node in range(4):
+        graph.add_node(node, x=-122.27 + node * 0.001, y=37.87 + node * 0.001, ref="", highway="")
+    graph.add_edge(0, 1, key=0, length=100.0, lanes=1, highway="motorway", oneway=True)
+    graph.add_edge(
+        1,
+        2,
+        key=0,
+        length=100.0,
+        lanes=1,
+        highway="primary",
+        maxspeed="120",
+        oneway=True,
+    )
+    graph.add_edge(2, 3, key=0, length=100.0, lanes=1, highway="residential", oneway=True)
+    graph.add_edge(3, 0, key=0, length=100.0, lanes=1, highway="service", oneway=True)
+    graphml = tmp_path / "germany.graphml"
+    output = tmp_path / "network"
+    nx.write_graphml(graph, graphml)
+
+    _assert_success(
+        _run(
+            GENERATOR,
+            "--graphml",
+            graphml,
+            "--output",
+            output,
+            "--region",
+            "germany",
+        )
+    )
+
+    _, edges = _read_csv(output / "edges.csv")
+    by_pair = {
+        (int(row["osmid_u"]), int(row["osmid_v"])): row for row in edges
+    }
+    assert by_pair[(0, 1)]["highway"] == "motorway"
+    assert float(by_pair[(0, 1)]["speed_mph"]) == pytest.approx(
+        130 / 1.609344,
+        abs=0.05,
+    )
+    assert by_pair[(1, 2)]["highway"] == "primary"
+    assert float(by_pair[(1, 2)]["speed_mph"]) == pytest.approx(
+        120 / 1.609344,
+        abs=0.05,
+    )
+    assert by_pair[(2, 3)]["highway"] == "residential"
+    assert float(by_pair[(2, 3)]["speed_mph"]) == pytest.approx(
+        50 / 1.609344,
+        abs=0.05,
+    )
+    assert by_pair[(3, 0)]["highway"] == "service"
+    assert float(by_pair[(3, 0)]["speed_mph"]) == pytest.approx(
+        30 / 1.609344,
+        abs=0.05,
+    )
 
 
 def test_export_is_byte_for_byte_deterministic(tmp_path: Path) -> None:
