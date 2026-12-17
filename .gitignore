@@ -60,3 +60,10 @@ build/
 
 # Large local-only 500k demand files (not tracked)
 /data/networks/**/od_demand_500k*.csv
+
+# Local experiments, runtime caches, and live visualization dumps
+/data/experiments/
+**/route_cache_*.bin
+*.lpf
+.pytest_cache/
+.ruff_cache/
